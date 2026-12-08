@@ -70,6 +70,12 @@ descriptors, with RSS 52.4→52.5 MiB; the test process remained at 25 threads,
   ambiguity and stale refs failing closed.
 - Single-evaluation actionability (visibility, hit testing through open shadow
   DOM, conditional scroll) and no fixed settle delay on ordinary clicks.
+- Pointer actions (click, double-click, hover) take their point from a bounded
+  check that reconciles rod's hit test with ghostchrome's
+  (`internal/core/engine/pointer_target.go`). Rod's `WaitInteractable` and
+  `WaitEnabled`, which have no deadline, are off that path: an element under
+  its own `::before`/`::after` layer is clickable, and a real cover fails in
+  2 seconds with the covering element named.
 - Frame-aware extraction and interaction for nested same-origin iframes.
 - Event-driven same-tab/SPA navigation, popups, downloads, and reload waits.
 - Persistent dialog and file-chooser listeners, including re-arming after

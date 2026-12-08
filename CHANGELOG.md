@@ -26,6 +26,12 @@ All notable changes to ghostchrome are documented here. The format is based on
 - MCP: a tool call had no deadline, so a rod wait that never resolved (for
   example `Element.WaitInteractable`) held the server lock and froze every
   queued call. Calls now run under a 2-minute budget.
+- `click`, `dblclick`, `hover` and the select-all click of `type` no longer wait
+  for the whole call budget on an element drawn under its own `::before` or
+  `::after` layer (a card with a pseudo-element hover layer). Rod reported such
+  an element covered by a `CSSPseudoElement` and retried without a deadline;
+  its verdict is now checked against ghostchrome's own hit test, and a real
+  cover is reported after 2 seconds with the covering element named.
 
 ## [0.8.4] - 2026-12-08
 

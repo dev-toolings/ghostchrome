@@ -90,7 +90,7 @@ func clickActionableElement(page *rod.Page, el *rod.Element, button proto.InputM
 		_, err := el.Eval(`() => this.click()`)
 		return err
 	}
-	return el.Click(button, 1)
+	return pointerClick(page, el, button, 1)
 }
 
 // DblClickRef double-clicks the element at the given ref.
@@ -120,7 +120,7 @@ func dblClickElementWithButton(page *rod.Page, el *rod.Element, button proto.Inp
 		settleAfterAction(page, 0)
 		return nil
 	}
-	if err := el.Click(button, 2); err != nil {
+	if err := pointerClick(page, el, button, 2); err != nil {
 		return fmt.Errorf("dblclick: %w", err)
 	}
 	settleAfterAction(page, 0)
@@ -325,7 +325,7 @@ func TypeElement(page *rod.Page, el *rod.Element, text string) error {
 	if err := el.Focus(); err != nil {
 		return fmt.Errorf("focus: %w", err)
 	}
-	_ = el.Click(proto.InputMouseButtonLeft, 3)
+	_ = pointerClick(page, el, proto.InputMouseButtonLeft, 3)
 	_ = el.SelectAllText()
 	if err := page.InsertText(text); err != nil {
 		return fmt.Errorf("type text: %w", err)
@@ -584,7 +584,7 @@ func HoverElement(page *rod.Page, el *rod.Element) error {
 	if err := el.ScrollIntoView(); err != nil {
 		return fmt.Errorf("scroll: %w", err)
 	}
-	if err := el.Hover(); err != nil {
+	if err := pointerHover(page, el); err != nil {
 		return fmt.Errorf("hover: %w", err)
 	}
 	settleAfterAction(page, 0)
