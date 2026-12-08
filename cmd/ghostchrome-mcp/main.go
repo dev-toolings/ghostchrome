@@ -4,10 +4,11 @@
 // Configuration is via environment variables:
 //
 //	GHOSTCHROME_CONNECT     — ws:// URL or "auto"
-//	GHOSTCHROME_HEADLESS    — "false" to run headful (default true)
+//	GHOSTCHROME_HEADLESS    — "true" to hide Chrome (default: visible when a display exists)
 //	GHOSTCHROME_STEALTH     — "true" to enable stealth
 //	GHOSTCHROME_PROXY       — upstream proxy URL
-//	GHOSTCHROME_PROFILE     — persistent profile name
+//	GHOSTCHROME_PROFILE     — persistent profile name (default "mcp"); servers on one profile share its Chrome
+//	GHOSTCHROME_ISOLATED    — "true" for a throwaway profile instead
 //	GHOSTCHROME_TIMEOUT     — timeout in seconds (default 30)
 //	GHOSTCHROME_VAULT_KEY   — encryption key for state vault
 //	GHOSTCHROME_MCP_PREWARM — "1" to launch Chrome at startup (default: first tool call)
@@ -20,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -75,16 +77,60 @@ func optionsFromEnv() (mcpsurface.Options, error) {
 	if err != nil {
 		return mcpsurface.Options{}, err
 	}
+	profile, err := profileFromEnv()
+	if err != nil {
+		return mcpsurface.Options{}, err
+	}
 	return mcpsurface.Options{
 		Connect:     os.Getenv("GHOSTCHROME_CONNECT"),
-		Headless:    envBool("GHOSTCHROME_HEADLESS", true),
+		Headless:    envBool("GHOSTCHROME_HEADLESS", !displayAvailable()),
 		Stealth:     envBool("GHOSTCHROME_STEALTH", false) || hasArg("--stealth"),
 		Proxy:       os.Getenv("GHOSTCHROME_PROXY"),
-		UserProfile: os.Getenv("GHOSTCHROME_PROFILE"),
+		UserProfile: profile,
 		TimeoutSec:  envInt("GHOSTCHROME_TIMEOUT", 30),
 		IdleTimeout: mcpIdleTimeout(),
 		Policy:      p,
 	}, nil
+}
+
+// defaultMCPProfile is the persistent profile used when none is configured.
+// Like Playwright MCP, the default keeps cookies and logins across restarts;
+// GHOSTCHROME_ISOLATED opts back into a throwaway profile.
+const defaultMCPProfile = "mcp"
+
+// profileFromEnv resolves the Chrome profile name; "" means a throwaway
+// profile. GHOSTCHROME_PROFILE=agent|human selects the engine's output
+// profile (engine.DetectAgent), not a directory, so it keeps the default.
+func profileFromEnv() (string, error) {
+	name := strings.TrimSpace(os.Getenv("GHOSTCHROME_PROFILE"))
+	if isOutputProfile(name) {
+		name = ""
+	}
+	if envBool("GHOSTCHROME_ISOLATED", false) {
+		if name != "" {
+			return "", fmt.Errorf("GHOSTCHROME_ISOLATED=true conflicts with GHOSTCHROME_PROFILE=%q: unset one of them", name)
+		}
+		return "", nil
+	}
+	if name == "" {
+		return defaultMCPProfile, nil
+	}
+	return name, nil
+}
+
+func isOutputProfile(name string) bool {
+	return strings.EqualFold(name, "agent") || strings.EqualFold(name, "human")
+}
+
+// displayAvailable decides the default visibility: headed like Playwright MCP
+// where a window can open, headless on a display-less Linux host where a
+// headed Chrome would fail to start.
+func displayAvailable() bool {
+	switch goruntime.GOOS {
+	case "darwin", "windows":
+		return true
+	}
+	return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
 }
 
 func policyFromEnv() (*policy.Policy, error) {

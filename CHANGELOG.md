@@ -5,6 +5,28 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- `ghostchrome-mcp` follows Playwright MCP defaults: a visible Chrome where a
+  display exists and a persistent `mcp` profile, so a login survives
+  restarts. `GHOSTCHROME_HEADLESS=true` hides Chrome; `GHOSTCHROME_ISOLATED=true`
+  restores a throwaway profile.
+- Several `ghostchrome-mcp` servers share one persistent profile: the first
+  launches Chrome, the others join it and work in a window of their own with
+  the same logins. The owner keeps Chrome while a guest is attached, a guest
+  closes only its own tab, and a guest relaunches on the profile when the
+  owner's session ends. A profile held by a Chrome that cannot be joined fails
+  with an actionable `profile is already in use` error.
+
+### Fixed
+- macOS: `Headless` launched a visible Chrome. Rod's `HeadlessNew(false)`
+  deleted the legacy `--headless` flag set just before it.
+- MCP: the idle reaper released Chrome right after any tool call longer than
+  the idle timeout, because the idle clock started when the call began. A
+  temporary profile lost its logins.
+- MCP: a tool call had no deadline, so a rod wait that never resolved (for
+  example `Element.WaitInteractable`) held the server lock and froze every
+  queued call. Calls now run under a 2-minute budget.
+
 ## [0.8.4] - 2026-12-08
 
 ### Security

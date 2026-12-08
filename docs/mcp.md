@@ -52,6 +52,44 @@ work with `mcp`:
 | `--timeout N` | Per-tool deadline (seconds, default 30). |
 | `--block-trackers` | Network-layer block of DataDome, PerimeterX, etc. Auto-on with `--stealth`. |
 
+The standalone `ghostchrome-mcp` binary follows Playwright MCP defaults:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `GHOSTCHROME_HEADLESS` | `false` on macOS/Windows and on Linux with `DISPLAY`/`WAYLAND_DISPLAY`, `true` otherwise | `true` hides Chrome. A visible Chrome is a live user session: the idle reaper never closes it. |
+| `GHOSTCHROME_PROFILE` | `mcp` | Persistent profile under `~/.ghostchrome/profiles/NAME/`: cookies and logins survive restarts. `agent`/`human` select the output profile, not a directory. |
+| `GHOSTCHROME_ISOLATED` | `false` | `true` uses a throwaway profile. Conflicts with an explicit `GHOSTCHROME_PROFILE`. |
+
+Several MCP servers can use one profile at the same time, for example one per
+agent session. Two Chromes cannot open the same profile, so the first server to
+need it launches Chrome and owns the process, and every later server joins that
+Chrome (through the `DevToolsActivePort` file of the profile) and works in a
+window of its own. Cookies and logins are common to all of them; pages, refs,
+and emulation are not.
+
+- A guest closes only its own tab: when its session ends, and when it goes idle
+  in a headless Chrome. A visible window stays open like the owner's.
+- The owner neither blanks pages nor releases Chrome while a guest is attached.
+  Guests are recorded as lease files under `.ghostchrome-tenants/` in the
+  profile; a lease whose process is gone stops counting.
+- When the owner's session ends, its Chrome ends with it. The next tool call of
+  a guest relaunches Chrome on the profile and owns it from then on: logins are
+  kept, its page is a new one, so snapshot again.
+- Launch options (`GHOSTCHROME_HEADLESS`, `GHOSTCHROME_PROXY`) are those of the
+  server that launched Chrome. `tabs` lists the tabs of every session; drive
+  only your own.
+
+A profile held by a Chrome that exposes no DevTools endpoint (one started by
+hand on that directory) or by another host (shared home directory) cannot be
+joined: the call fails with `profile is already in use`. Close that Chrome, or
+set `GHOSTCHROME_ISOLATED=true` or another `GHOSTCHROME_PROFILE`. Google can
+refuse a sign-in typed into an automated Chrome; `ghostchrome import-profile`
+copies an already signed-in Chrome profile instead.
+
+Every tool call has a 2-minute deadline (longer for an `eval` that asks for
+more), so a wait that never resolves fails instead of blocking the calls
+queued behind it.
+
 The server launches Chrome on the first tool call, so an agent session
 that never browses holds no browser. Set `GHOSTCHROME_MCP_PREWARM=1` to
 spawn it in the background while the MCP client is still negotiating

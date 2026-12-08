@@ -85,7 +85,14 @@ type Server struct {
 	// emulation overrides die with the target, so it is replayed on every
 	// page bind (crash relaunch, target recovery, tab switch) — otherwise a
 	// phone-shell test silently snaps back to 1920x1080 mid-flow.
-	emulation      engine.EmulationState
+	emulation engine.EmulationState
+	// profileDir is the persistent profile this server last resolved, empty for
+	// a throwaway profile or an explicit Connect.
+	profileDir string
+	// tenantRelease is set while the server works as a guest in the Chrome
+	// another server launched on profileDir: it drops the lease that tells that
+	// owner a guest is present. Nil when this server owns its Chrome.
+	tenantRelease  func()
 	lastActivity   time.Time // updated on every ensurePageLocked; drives the idle reaper
 	pagesBlanked   bool      // the page-idle stage ran since the last tool call
 	lastRecovery   string    // last target/browser recovery reason for diagnostics
@@ -119,8 +126,11 @@ var errServerClosed = errors.New("mcp server is closed")
 // call is not in progress, and Connect is only the configured transport
 // endpoint (never a browser cookie or page payload).
 type LifecycleDiagnostics struct {
-	Connect        string    `json:"connect,omitempty"`
-	BrowserHeld    bool      `json:"browser_held"`
+	Connect     string `json:"connect,omitempty"`
+	BrowserHeld bool   `json:"browser_held"`
+	// ProfileGuest is true while the server works in a tab of the Chrome
+	// another server launched on the same persistent profile.
+	ProfileGuest   bool      `json:"profile_guest,omitempty"`
 	PageHeld       bool      `json:"page_held"`
 	TargetID       string    `json:"target_id,omitempty"`
 	LastRecovery   string    `json:"last_recovery,omitempty"`
@@ -136,6 +146,7 @@ func (s *Server) Diagnostics() LifecycleDiagnostics {
 	d := LifecycleDiagnostics{
 		Connect:        s.opts.Connect,
 		BrowserHeld:    s.browser != nil,
+		ProfileGuest:   s.tenantRelease != nil,
 		PageHeld:       s.page != nil,
 		LastRecovery:   s.lastRecovery,
 		LastRecoveryAt: s.lastRecoveryAt,
@@ -241,6 +252,8 @@ func (s *Server) reapIfIdle() {
 	}
 	idle := time.Since(s.lastActivity)
 	pageIdle := s.opts.PageIdleTimeout > 0 && idle >= s.opts.PageIdleTimeout
+	releaseDue := s.opts.IdleTimeout > 0 && idle >= s.opts.IdleTimeout
+	blankDue := pageIdle && !s.pagesBlanked
 	switch {
 	case s.foreignChrome():
 		// The user's browser is never closed, but the tab this server opened
@@ -253,10 +266,23 @@ func (s *Server) reapIfIdle() {
 		// A named ghostchrome session (its serve daemon cleans its pages) or a
 		// headed Chrome, which is a live user session.
 		return
-	case s.opts.IdleTimeout > 0 && idle >= s.opts.IdleTimeout:
+	case s.tenantRelease != nil:
+		// A guest in the Chrome another server owns holds one tab there: it
+		// gives that tab back and never touches the rest of the browser.
+		if pageIdle || releaseDue {
+			fmt.Fprintln(os.Stderr, "[ghostchrome mcp] idle: closing its tab in the shared-profile Chrome")
+			s.closeLocked()
+		}
+	case !releaseDue && !blankDue:
+		return
+	case engine.ProfileTenants(s.profileDir) > 0:
+		// Other servers work in tabs of this Chrome. Both stages below would
+		// take those tabs away from them, so they wait until the guests leave.
+		return
+	case releaseDue:
 		fmt.Fprintf(os.Stderr, "[ghostchrome mcp] idle for %s — releasing chrome (relaunches on next call)\n", s.opts.IdleTimeout)
 		s.closeLocked()
-	case pageIdle && !s.pagesBlanked:
+	case blankDue:
 		if err := s.browser.BlankPages(s.page); err != nil {
 			fmt.Fprintf(os.Stderr, "[ghostchrome mcp] page cleanup failed: %v\n", err)
 		}
@@ -342,6 +368,7 @@ func (s *Server) closeLocked() {
 			s.ops.SetRefs(nil)
 		}
 	}
+	s.releaseTenantLocked()
 }
 
 // alivenessProbeTimeout bounds the per-call liveness ping on the held
@@ -502,16 +529,18 @@ func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("user-profile: %w", err)
 		}
+		s.profileDir = dir
 		bopts.UserDataDir = dir
 	}
 
-	b, err := engine.NewBrowserWith(bopts)
+	b, err := s.openBrowserLocked(bopts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("browser: %w", err)
+		return nil, nil, err
 	}
 	page, err := b.Page()
 	if err != nil {
 		b.Close()
+		s.releaseTenantLocked()
 		return nil, nil, fmt.Errorf("page: %w", err)
 	}
 	if s.opts.Stealth {
@@ -568,6 +597,97 @@ func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 	return b, page, nil
 }
 
+// profileJoinWait bounds how long a server waits for the Chrome that holds its
+// profile to expose its endpoint: that Chrome may have taken the lock an
+// instant ago and not written DevToolsActivePort yet.
+const profileJoinWait = 5 * time.Second
+
+// openBrowserLocked launches Chrome, or joins the one that already holds the
+// persistent profile. Two Chromes cannot open one user-data-dir, so the first
+// server launches and owns the process and every later one works in a tab of
+// its own there, with the same cookies and logins. Caller MUST hold s.mu.
+func (s *Server) openBrowserLocked(bopts engine.BrowserOpts) (*engine.Browser, error) {
+	dir := bopts.UserDataDir
+	if dir == "" {
+		b, err := engine.NewBrowserWith(bopts)
+		if err != nil {
+			return nil, fmt.Errorf("browser: %w", err)
+		}
+		return b, nil
+	}
+	busy := engine.CheckProfileAvailableNow(dir)
+	if busy != nil && !errors.Is(busy, engine.ErrProfileOtherHost) {
+		// The usual case of a second session: the holder is up and answers.
+		if b, err := s.joinProfileLocked(dir, bopts, 0); err == nil {
+			return b, nil
+		}
+		// It did not answer. It is either winding down (its lock outlives it
+		// for a moment, and the profile is then free to launch on) or still
+		// starting: give it the grace period before deciding.
+		busy = engine.CheckProfileAvailable(dir)
+	}
+	switch {
+	case busy == nil:
+		b, err := engine.NewBrowserWith(bopts)
+		if err == nil {
+			return b, nil
+		}
+		// Another server may have taken the profile between the check and the
+		// launch: the losing Chrome exits at once. Join the winner if there is
+		// one, otherwise report the launch failure itself.
+		if engine.CheckProfileAvailableNow(dir) != nil {
+			if joined, joinErr := s.joinProfileLocked(dir, bopts, profileJoinWait); joinErr == nil {
+				return joined, nil
+			}
+		}
+		return nil, fmt.Errorf("browser: %w", err)
+	case errors.Is(busy, engine.ErrProfileOtherHost):
+		return nil, fmt.Errorf("user-profile %q: %w; set GHOSTCHROME_ISOLATED=true or another GHOSTCHROME_PROFILE", s.opts.UserProfile, busy)
+	}
+	b, err := s.joinProfileLocked(dir, bopts, profileJoinWait)
+	if err != nil {
+		return nil, fmt.Errorf("user-profile %q: %w, and it could not be joined: %v; close that Chrome, or set GHOSTCHROME_ISOLATED=true or another GHOSTCHROME_PROFILE", s.opts.UserProfile, busy, err)
+	}
+	return b, nil
+}
+
+// joinProfileLocked attaches to the Chrome that holds dir and registers this
+// server as its guest; wait bounds how long its endpoint may take to appear.
+// The lease is written before the connection so the owner cannot release
+// Chrome in between. Caller MUST hold s.mu.
+func (s *Server) joinProfileLocked(dir string, bopts engine.BrowserOpts, wait time.Duration) (*engine.Browser, error) {
+	ws, err := engine.ProfileOwnerEndpoint(dir, wait)
+	if err != nil {
+		return nil, err
+	}
+	release, err := engine.RegisterProfileTenant(dir)
+	if err != nil {
+		return nil, fmt.Errorf("register as a guest of the profile: %w", err)
+	}
+	bopts.UserDataDir = ""
+	bopts.ConnectURL = ws
+	// A tab of its own, with the default profile a launched Chrome would get:
+	// the browser belongs to ghostchrome, not to the user.
+	bopts.AttachFresh = true
+	bopts.ApplyProfile = true
+	b, err := engine.NewBrowserWith(bopts)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	s.tenantRelease = release
+	fmt.Fprintf(os.Stderr, "[ghostchrome mcp] profile %q is open in another ghostchrome Chrome: working in a tab of its own there\n", s.opts.UserProfile)
+	return b, nil
+}
+
+// releaseTenantLocked drops the guest lease, if any. Caller MUST hold s.mu.
+func (s *Server) releaseTenantLocked() {
+	if s.tenantRelease != nil {
+		s.tenantRelease()
+		s.tenantRelease = nil
+	}
+}
+
 // withPage runs fn under the server lock with a guaranteed-live page.
 //
 // The page passed to fn is a short-lived clone bound to the MCP request
@@ -575,6 +695,18 @@ func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 // poisoning the long-lived page held by the server for the next tool call.
 // Returns an MCP error result on initialization failure or cancelled context.
 func (s *Server) withPage(ctx context.Context, fn func(page *rod.Page) (*mcpgo.CallToolResult, error)) (*mcpgo.CallToolResult, error) {
+	return s.withPageBudget(ctx, defaultCallBudget, fn)
+}
+
+// defaultCallBudget bounds one tool call. Engine waits derive their own,
+// shorter budgets from the page deadline (actionBudget, navTimeout); without a
+// deadline a rod wait such as Element.WaitInteractable polls forever and, since
+// the call holds s.mu, freezes every queued tool call behind it.
+const defaultCallBudget = 2 * time.Minute
+
+// withPageBudget is withPage with an explicit per-call deadline, for tools
+// whose caller-supplied timeout may exceed defaultCallBudget.
+func (s *Server) withPageBudget(ctx context.Context, budget time.Duration, fn func(page *rod.Page) (*mcpgo.CallToolResult, error)) (*mcpgo.CallToolResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -590,10 +722,17 @@ func (s *Server) withPage(ctx context.Context, fn func(page *rod.Page) (*mcpgo.C
 	if err != nil {
 		return mcpgo.NewToolResultError(err.Error()), nil
 	}
+	// The idle clock must count from the end of the call, not its start: the
+	// reaper waits on s.mu behind a long call and would otherwise release
+	// Chrome (and a temporary profile's logins) the moment the call returns.
+	defer func() { s.lastActivity = time.Now() }()
+	if budget <= 0 {
+		budget = defaultCallBudget
+	}
 	// Keep the long-lived page context as the parent: closing the target or its
 	// browser must still interrupt this operation. The request context is wired
 	// in separately so MCP notifications/cancelled interrupt it as well.
-	opCtx, cancel := context.WithCancel(page.GetContext())
+	opCtx, cancel := context.WithTimeout(page.GetContext(), budget)
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
 	defer cancel()

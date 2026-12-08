@@ -397,7 +397,10 @@ func (s *Server) handleEval(ctx context.Context, req mcpgo.CallToolRequest) (*mc
 	if timeoutMs <= 0 {
 		timeoutMs = 8000
 	}
-	return s.withPage(ctx, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
+	// A caller may ask for an eval longer than the default call budget; leave
+	// headroom for the page setup around it instead of cutting it short.
+	budget := max(defaultCallBudget, time.Duration(timeoutMs)*time.Millisecond+30*time.Second)
+	return s.withPageBudget(ctx, budget, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
 		// EvalTimeout is the op layer's eval with the per-call deadline this
 		// tool exposes and the JSONL op does not.
 		value, err := s.ops.EvalTimeout(expr, ref, time.Duration(timeoutMs)*time.Millisecond)

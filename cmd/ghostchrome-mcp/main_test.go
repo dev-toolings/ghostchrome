@@ -70,3 +70,53 @@ func TestOptionsFromEnvWithoutPolicy(t *testing.T) {
 		t.Fatalf("expected no policy when the variable is unset, got %+v", opts.Policy)
 	}
 }
+
+// The standalone server mirrors Playwright MCP: a persistent profile by
+// default so a login survives restarts, a throwaway one only on request.
+func TestProfileFromEnv(t *testing.T) {
+	tests := []struct {
+		name, profile, isolated string
+		want                    string
+		wantErr                 bool
+	}{
+		{name: "default is persistent", want: defaultMCPProfile},
+		{name: "explicit name", profile: "play-console", want: "play-console"},
+		{name: "isolated", isolated: "true", want: ""},
+		{name: "output profile is not a directory", profile: "agent", want: defaultMCPProfile},
+		{name: "output profile with isolated", profile: "human", isolated: "true", want: ""},
+		{name: "isolated conflicts with a name", profile: "play-console", isolated: "true", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GHOSTCHROME_PROFILE", tt.profile)
+			t.Setenv("GHOSTCHROME_ISOLATED", tt.isolated)
+			got, err := profileFromEnv()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("profileFromEnv() err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("profileFromEnv() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestOptionsFromEnvHeadlessDefault(t *testing.T) {
+	t.Setenv("GHOSTCHROME_POLICY", "")
+	t.Setenv("GHOSTCHROME_PROFILE", "")
+	t.Setenv("GHOSTCHROME_ISOLATED", "")
+
+	t.Setenv("GHOSTCHROME_HEADLESS", "")
+	opts, err := optionsFromEnv()
+	if err != nil {
+		t.Fatalf("optionsFromEnv: %v", err)
+	}
+	if opts.Headless == displayAvailable() {
+		t.Fatalf("Headless = %v with displayAvailable = %v: default must be headed only when a display exists", opts.Headless, displayAvailable())
+	}
+
+	t.Setenv("GHOSTCHROME_HEADLESS", "true")
+	if opts, _ = optionsFromEnv(); !opts.Headless {
+		t.Fatal("GHOSTCHROME_HEADLESS=true must force headless")
+	}
+}

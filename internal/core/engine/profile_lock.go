@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -74,4 +76,44 @@ func parseSingletonLock(target string) (host string, pid int, ok bool) {
 		return "", 0, false
 	}
 	return target[:idx], pid, true
+}
+
+// ErrProfileInUse reports a persistent profile already opened by a live
+// Chrome. Two Chromes cannot share a user-data-dir: the second one hands its
+// window to the first and exits, which surfaces as an opaque launch failure.
+// A caller that wants the profile anyway joins the Chrome holding it
+// (ProfileOwnerEndpoint) unless the error also is ErrProfileOtherHost.
+var ErrProfileInUse = errors.New("profile is already in use")
+
+// CheckProfileAvailable clears a stale SingletonLock, then fails with
+// ErrProfileInUse when the profile is still owned by a live process on this
+// host or locked by another host. A missing or unreadable lock means free.
+func CheckProfileAvailable(profileDir string) error {
+	return checkProfileAvailableWithin(profileDir, profileLockGrace)
+}
+
+// CheckProfileAvailableNow is CheckProfileAvailable without the grace period:
+// a holder that is still alive is reported at once. It suits a caller that
+// would rather join a live holder than wait for it to leave.
+func CheckProfileAvailableNow(profileDir string) error {
+	return checkProfileAvailableWithin(profileDir, 0)
+}
+
+func checkProfileAvailableWithin(profileDir string, grace time.Duration) error {
+	if profileDir == "" {
+		return nil
+	}
+	clearProfileLockWithin(profileDir, grace)
+	target, err := os.Readlink(filepath.Join(profileDir, "SingletonLock"))
+	if err != nil {
+		return nil
+	}
+	host, pid, ok := parseSingletonLock(target)
+	if !ok {
+		return nil
+	}
+	if local, err := os.Hostname(); err == nil && host != "" && host != local {
+		return fmt.Errorf("%w: %s: %w %s", ErrProfileInUse, profileDir, ErrProfileOtherHost, host)
+	}
+	return fmt.Errorf("%w: %s is open in Chrome pid %d", ErrProfileInUse, profileDir, pid)
 }

@@ -111,9 +111,10 @@ client supports them:
 | Variable | Purpose |
 | --- | --- |
 | `GHOSTCHROME_CONNECT` | Attach to a local or explicit CDP endpoint instead of spawning Chrome. |
-| `GHOSTCHROME_HEADLESS` | Select headless or visible Chrome. |
+| `GHOSTCHROME_HEADLESS` | `true` hides Chrome. Default: visible where a display exists (macOS, Windows, Linux with `DISPLAY`). |
 | `GHOSTCHROME_STEALTH` | Enable anti-fingerprint patches when policy permits. |
-| `GHOSTCHROME_PROFILE` | Select persistent profile storage. |
+| `GHOSTCHROME_PROFILE` | Persistent profile name, default `mcp`: logins survive restarts. Servers on the same profile share one Chrome, each in a tab of its own. |
+| `GHOSTCHROME_ISOLATED` | `true` for a throwaway profile instead of the persistent one. |
 | `GHOSTCHROME_TIMEOUT` | Bound individual tool operations. |
 | `GHOSTCHROME_MCP_PREWARM` | Launch the browser at startup instead of on the first tool call. |
 | `GHOSTCHROME_IDLE_TIMEOUT` | Release idle Chrome while retaining the stdio server. |
@@ -124,6 +125,12 @@ After 5 minutes without a tool call the pages go back to `about:blank` (or, with
 The default idle timeout is 5 minutes. The MCP process remains available while
 the browser is released; the next browser tool call recreates the context. This
 keeps idle RSS bounded without requiring a client re-registration.
+
+Several agent sessions can run at once on the same profile. The first server
+launches Chrome; each later one joins it and works in a window of its own with
+the same logins. `tabs` then lists the tabs of every session: drive only your
+own. When the session that launched Chrome ends, the next tool call relaunches
+it on the same profile with the logins intact and a new page, so snapshot again.
 
 ## Lifecycle and protocol hygiene
 

@@ -210,6 +210,14 @@ Rationale:
 - reduces fingerprint variance vs. fresh-profile spawns
 - matches Playwright CLI behavior (zero-config daemon)
 
+The standalone `ghostchrome-mcp` server has its own lifecycle: it holds one
+Chrome on the persistent `mcp` profile (`GHOSTCHROME_PROFILE`, or a throwaway
+one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists. Several
+servers on one profile share one Chrome: the first launches and owns it, the
+others join it through the profile's `DevToolsActivePort` and work in a tab of
+their own (`internal/core/engine/profile_share.go`, `openBrowserLocked` in
+`internal/surface/mcp/server.go`). Details: `docs/mcp.md`.
+
 When designing new commands, flags, or SDK call paths, assume the implicit daemon is
 the default execution context. `--connect=auto`, explicit `--connect ws://...`, and
 `-s <name>` are overrides for advanced use cases. Cold spawn is a documented escape

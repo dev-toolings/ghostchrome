@@ -9,6 +9,7 @@ import (
 
 	"github.com/dev-toolings/ghostchrome/internal/core/engine"
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -370,5 +371,248 @@ func TestPrewarmFromEnvIsOptIn(t *testing.T) {
 		if got := PrewarmFromEnv(); got != c.want {
 			t.Errorf("PREWARM=%q LAZY=%q: got %v, want %v", c.prewarm, c.lazy, got, c.want)
 		}
+	}
+}
+
+// The reaper queues on s.mu behind a running call. The idle clock must start
+// when that call returns, or the reaper releases Chrome (and a temporary
+// profile's logins) right after any call longer than IdleTimeout.
+func TestReapIfIdleSparesBrowserAfterLongCall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	s := New(Options{Headless: true, TimeoutSec: 15, IdleTimeout: 300 * time.Millisecond, PageIdleTimeout: -1})
+	defer s.Close()
+
+	reaped := make(chan struct{})
+	res, err := s.withPage(context.Background(), func(*rod.Page) (*mcpgo.CallToolResult, error) {
+		go func() { s.reapIfIdle(); close(reaped) }()
+		time.Sleep(600 * time.Millisecond) // longer than IdleTimeout
+		return mcpgo.NewToolResultText("ok"), nil
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("withPage: res=%v err=%v", res, err)
+	}
+	<-reaped
+	s.mu.Lock()
+	held := s.browser != nil
+	s.mu.Unlock()
+	if !held {
+		t.Fatal("browser reaped right after a call that outlasted IdleTimeout")
+	}
+}
+
+// A tool call must not hold s.mu forever: the per-call budget has to reach
+// the page context so engine waits stop.
+func TestWithPageBudgetBoundsCall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	s := New(Options{Headless: true, TimeoutSec: 15})
+	defer s.Close()
+
+	start := time.Now()
+	_, err := s.withPageBudget(context.Background(), 300*time.Millisecond, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
+		if _, ok := page.GetContext().Deadline(); !ok {
+			t.Error("page context has no deadline")
+		}
+		select {
+		case <-page.GetContext().Done():
+		case <-time.After(5 * time.Second):
+			t.Error("page context not cancelled by the call budget")
+		}
+		return mcpgo.NewToolResultText("done"), nil
+	})
+	if err != nil {
+		t.Fatalf("withPageBudget: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("call took %s, budget was 300ms", elapsed)
+	}
+}
+
+// Reaper rules of a shared persistent profile, without Chrome: a guest gives
+// its tab back and drops its lease, and the owner keeps Chrome for as long as
+// a guest is at work in it.
+func TestReapIfIdleSharedProfile(t *testing.T) {
+	idleOpts := Options{Headless: true, IdleTimeout: time.Second, PageIdleTimeout: time.Second}
+	longAgo := time.Now().Add(-time.Hour)
+
+	t.Run("guest closes its tab and drops its lease", func(t *testing.T) {
+		dir := t.TempDir()
+		release, err := engine.RegisterProfileTenant(dir)
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		s := New(idleOpts)
+		s.browser, s.profileDir, s.tenantRelease, s.lastActivity = &engine.Browser{}, dir, release, longAgo
+		s.reapIfIdle()
+		if s.browser != nil || s.tenantRelease != nil {
+			t.Fatalf("guest kept its tab: browser=%v lease=%v", s.browser != nil, s.tenantRelease != nil)
+		}
+		if n := engine.ProfileTenants(dir); n != 0 {
+			t.Fatalf("leases after the guest left = %d, want 0", n)
+		}
+	})
+
+	t.Run("guest keeps its tab while active", func(t *testing.T) {
+		dir := t.TempDir()
+		release, err := engine.RegisterProfileTenant(dir)
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		defer release()
+		s := New(idleOpts)
+		s.browser, s.profileDir, s.tenantRelease, s.lastActivity = &engine.Browser{}, dir, release, time.Now()
+		s.reapIfIdle()
+		if s.browser == nil || engine.ProfileTenants(dir) != 1 {
+			t.Fatal("an active guest lost its tab or its lease")
+		}
+	})
+
+	t.Run("owner keeps Chrome while a guest is attached", func(t *testing.T) {
+		dir := t.TempDir()
+		release, err := engine.RegisterProfileTenant(dir)
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		s := New(idleOpts)
+		s.browser, s.profileDir, s.lastActivity = &engine.Browser{}, dir, longAgo
+		s.reapIfIdle()
+		if s.browser == nil {
+			t.Fatal("owner released Chrome under a guest")
+		}
+		if s.pagesBlanked {
+			t.Fatal("owner ran the page cleanup, which closes the guest's tab")
+		}
+
+		// The guest leaves: the next tick releases Chrome as usual.
+		release()
+		s.reapIfIdle()
+		if s.browser != nil {
+			t.Fatal("owner kept Chrome after the last guest left")
+		}
+	})
+
+	t.Run("headed guest keeps its window", func(t *testing.T) {
+		dir := t.TempDir()
+		release, err := engine.RegisterProfileTenant(dir)
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		defer release()
+		s := New(Options{Headless: false, IdleTimeout: time.Second, PageIdleTimeout: time.Second})
+		s.browser, s.profileDir, s.tenantRelease, s.lastActivity = &engine.Browser{}, dir, release, longAgo
+		s.reapIfIdle()
+		if s.browser == nil {
+			t.Fatal("a visible window was closed under the user")
+		}
+	})
+}
+
+// Two MCP servers on one persistent profile share one Chrome: the second works
+// in a tab of its own with the same cookies, neither takes the other's tab
+// away, and a guest takes the profile over when its owner goes away.
+func TestPersistentProfileIsSharedBetweenServers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	t.Setenv("HOME", t.TempDir())
+	opts := Options{Headless: true, TimeoutSec: 15, UserProfile: "shared", IdleTimeout: time.Second, PageIdleTimeout: -1}
+	ensure := func(s *Server) (*engine.Browser, *rod.Page, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.ensurePageLocked()
+	}
+	idle := func(s *Server) {
+		s.mu.Lock()
+		s.lastActivity = time.Now().Add(-time.Minute)
+		s.mu.Unlock()
+		s.reapIfIdle()
+	}
+	held := func(s *Server) *engine.Browser {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.browser
+	}
+
+	owner := New(opts)
+	defer owner.Close()
+	ownerBrowser, ownerPage, err := ensure(owner)
+	if err != nil {
+		t.Fatalf("owner launch: %v", err)
+	}
+	dir, err := engine.ResolveProfileDir("shared")
+	if err != nil {
+		t.Fatalf("profile dir: %v", err)
+	}
+
+	guest := New(opts)
+	defer guest.Close()
+	_, guestPage, err := ensure(guest)
+	if err != nil {
+		t.Fatalf("second server on the same profile: %v", err)
+	}
+	if !guest.Diagnostics().ProfileGuest || owner.Diagnostics().ProfileGuest {
+		t.Fatalf("roles: guest=%v owner=%v, want the second server as the only guest", guest.Diagnostics().ProfileGuest, owner.Diagnostics().ProfileGuest)
+	}
+	if guestPage.TargetID == ownerPage.TargetID {
+		t.Fatal("the guest drives the owner's tab instead of one of its own")
+	}
+	if n := engine.ProfileTenants(dir); n != 1 {
+		t.Fatalf("leases = %d, want 1", n)
+	}
+
+	// One profile: a login made in one session is a login in the other.
+	const site = "http://shared-profile.test/"
+	if err := ownerPage.SetCookies([]*proto.NetworkCookieParam{{Name: "session", Value: "kept", URL: site}}); err != nil {
+		t.Fatalf("set cookie in the owner: %v", err)
+	}
+	cookies, err := guestPage.Cookies([]string{site})
+	if err != nil || len(cookies) != 1 || cookies[0].Value != "kept" {
+		t.Fatalf("guest cookies = %v, %v; want the cookie the owner set", cookies, err)
+	}
+
+	// An idle owner must not release Chrome under a guest.
+	idle(owner)
+	if held(owner) != ownerBrowser {
+		t.Fatal("owner released Chrome while a guest was attached")
+	}
+	if _, err := guestPage.Timeout(5 * time.Second).Info(); err != nil {
+		t.Fatalf("guest tab after the owner's idle tick: %v", err)
+	}
+
+	// An idle guest gives back its own tab only.
+	idle(guest)
+	if held(guest) != nil || engine.ProfileTenants(dir) != 0 {
+		t.Fatalf("idle guest: browser held=%v leases=%d, want released and 0", held(guest) != nil, engine.ProfileTenants(dir))
+	}
+	if !ownerBrowser.Alive(2 * time.Second) {
+		t.Fatal("the guest's idle cleanup closed the owner's Chrome")
+	}
+	if _, err := ownerPage.Timeout(5 * time.Second).Info(); err != nil {
+		t.Fatalf("owner tab after the guest left: %v", err)
+	}
+
+	// Back to work: the guest joins the same Chrome again.
+	if _, _, err := ensure(guest); err != nil {
+		t.Fatalf("guest rejoin: %v", err)
+	}
+	if !guest.Diagnostics().ProfileGuest {
+		t.Fatal("guest rejoin: launched its own Chrome instead of joining")
+	}
+
+	// The owner goes away and takes Chrome with it: the guest's next call
+	// relaunches on the profile and owns it, logins included.
+	owner.Close()
+	_, relaunched, err := ensure(guest)
+	if err != nil {
+		t.Fatalf("guest after the owner left: %v", err)
+	}
+	if guest.Diagnostics().ProfileGuest || engine.ProfileTenants(dir) != 0 {
+		t.Fatalf("after the owner left: guest=%v leases=%d, want an owner and 0", guest.Diagnostics().ProfileGuest, engine.ProfileTenants(dir))
+	}
+	if _, err := relaunched.Timeout(5 * time.Second).Info(); err != nil {
+		t.Fatalf("relaunched page: %v", err)
 	}
 }

@@ -204,9 +204,14 @@ func NewLauncher(opts LauncherOpts) *launcher.Launcher {
 	wantInvisible := opts.Headless || opts.Invisible
 	useLegacyHeadless := runtime.GOOS == "darwin" && wantInvisible
 	headlessNew := opts.Headless && !opts.Invisible && !useLegacyHeadless
-	l := launcher.New().
-		Headless(useLegacyHeadless).
-		HeadlessNew(headlessNew).
+	// Rod's Headless and HeadlessNew drive the same --headless flag, and
+	// HeadlessNew(false) deletes it: calling both unconditionally erased the
+	// legacy flag on macOS and left every "headless" Chrome visible.
+	l := launcher.New().Headless(useLegacyHeadless)
+	if headlessNew {
+		l = l.HeadlessNew(true)
+	}
+	l = l.
 		Set("disable-blink-features", "AutomationControlled").
 		Set("window-size", "1920,1080").
 		// Without password-store=basic, Chrome on Linux queries the secret

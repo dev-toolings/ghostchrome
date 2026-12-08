@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -167,5 +168,38 @@ func TestParseSingletonLock(t *testing.T) {
 			t.Errorf("parseSingletonLock(%q) = (%q, %d, %t), want (%q, %d, %t)",
 				tc.target, host, pid, ok, tc.wantHost, tc.wantPID, tc.wantOK)
 		}
+	}
+}
+
+func TestCheckProfileAvailable(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip("no hostname")
+	}
+
+	free := t.TempDir()
+	if err := CheckProfileAvailable(free); err != nil {
+		t.Fatalf("unlocked profile: %v", err)
+	}
+
+	live := t.TempDir()
+	if err := os.Symlink(fmt.Sprintf("%s-%d", host, os.Getpid()), filepath.Join(live, "SingletonLock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckProfileAvailable(live); !errors.Is(err, ErrProfileInUse) {
+		t.Fatalf("live owner: err = %v, want ErrProfileInUse", err)
+	}
+
+	foreign := t.TempDir()
+	if err := os.Symlink("some-other-host-123", filepath.Join(foreign, "SingletonLock")); err != nil {
+		t.Fatal(err)
+	}
+	err = CheckProfileAvailable(foreign)
+	if !errors.Is(err, ErrProfileInUse) || !errors.Is(err, ErrProfileOtherHost) {
+		t.Fatalf("foreign host: err = %v, want ErrProfileInUse and ErrProfileOtherHost", err)
+	}
+	// A Chrome of this host can be joined; only the other host's cannot.
+	if err := CheckProfileAvailable(live); errors.Is(err, ErrProfileOtherHost) {
+		t.Fatalf("live local owner: err = %v, must not report another host", err)
 	}
 }
