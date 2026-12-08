@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -129,6 +130,8 @@ func TestClearProfileLockWaitsForOwnerToExit(t *testing.T) {
 }
 
 func TestClearStaleProfileLockKeepsForeignHostAndGarbage(t *testing.T) {
+	// A foreign host only means another machine on a shared (network) home.
+	stubNetworkFS(t, true)
 	for _, target := range []string{"some-other-machine-1", "not-a-lock", "host-"} {
 		dir := t.TempDir()
 		lock := writeSingletonLock(t, dir, target)
@@ -190,6 +193,7 @@ func TestCheckProfileAvailable(t *testing.T) {
 		t.Fatalf("live owner: err = %v, want ErrProfileInUse", err)
 	}
 
+	stubNetworkFS(t, true) // a shared home: another machine can hold the lock
 	foreign := t.TempDir()
 	if err := os.Symlink("some-other-host-123", filepath.Join(foreign, "SingletonLock")); err != nil {
 		t.Fatal(err)
@@ -201,5 +205,78 @@ func TestCheckProfileAvailable(t *testing.T) {
 	// A Chrome of this host can be joined; only the other host's cannot.
 	if err := CheckProfileAvailable(live); errors.Is(err, ErrProfileOtherHost) {
 		t.Fatalf("live local owner: err = %v, must not report another host", err)
+	}
+}
+
+func stubNetworkFS(t *testing.T, network bool) {
+	t.Helper()
+	prev := profileOnNetworkFS
+	profileOnNetworkFS = func(string) bool { return network }
+	t.Cleanup(func() { profileOnNetworkFS = prev })
+}
+
+func deadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run probe process: %v", err)
+	}
+	return cmd.Process.Pid
+}
+
+// A laptop's hostname follows its network: a lock written by this machine as
+// "macbook-pro.home" is read back while os.Hostname() says "mac1.home". On a
+// local disk that lock is this machine's, so a dead owner is cleared and a
+// live one is joined, instead of the profile being refused for good.
+func TestProfileLockSurvivesHostnameChange(t *testing.T) {
+	stubNetworkFS(t, false)
+	const oldName = "macbook-pro-de-kevin.home"
+
+	t.Run("dead owner is cleared", func(t *testing.T) {
+		dir := t.TempDir()
+		lock := writeSingletonLock(t, dir, fmt.Sprintf("%s-%d", oldName, deadPID(t)))
+		if err := CheckProfileAvailableNow(dir); err != nil {
+			t.Fatalf("CheckProfileAvailableNow = %v, want the stale lock cleared", err)
+		}
+		if _, err := os.Lstat(lock); !os.IsNotExist(err) {
+			t.Fatalf("stale lock still present (lstat err = %v)", err)
+		}
+	})
+
+	t.Run("live owner is joinable, not another host", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSingletonLock(t, dir, fmt.Sprintf("%s-%d", oldName, os.Getpid()))
+		err := CheckProfileAvailableNow(dir)
+		if !errors.Is(err, ErrProfileInUse) || errors.Is(err, ErrProfileOtherHost) {
+			t.Fatalf("err = %v, want ErrProfileInUse without ErrProfileOtherHost", err)
+		}
+	})
+}
+
+// On a network filesystem a foreign lock stays foreign, unless the PID is a
+// live local process running on that very profile.
+func TestLockHostIsLocalOnNetworkFS(t *testing.T) {
+	stubNetworkFS(t, true)
+	dir := t.TempDir()
+	if lockHostIsLocal("other-machine", deadPID(t), dir) {
+		t.Fatal("dead PID under another host on a network home must stay foreign")
+	}
+	cmd := exec.Command("sh", "-c", "sleep 5", "--user-data-dir="+dir)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start holder: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if !lockHostIsLocal("other-machine", cmd.Process.Pid, dir) {
+		t.Fatal("a live local process on the profile must make the lock local")
+	}
+}
+
+// The real detection must see a temporary directory as local.
+func TestOnNetworkFSLocalTempDir(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("filesystem detection only on darwin and linux")
+	}
+	if onNetworkFS(t.TempDir()) {
+		t.Fatal("a temporary directory was reported as a network filesystem")
 	}
 }

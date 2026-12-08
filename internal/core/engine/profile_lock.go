@@ -23,7 +23,7 @@ import (
 // The lock is a symlink named "<hostname>-<pid>". It is only removed when that
 // PID is gone: a live owner keeps its lock, and a lock written by another
 // machine (shared home directory) is never touched, because a PID number means
-// nothing there.
+// nothing there. See lockHostIsLocal for how "another machine" is decided.
 //
 // The owner is given a grace period to disappear. A session that was just
 // stopped is the common case here: the previous Chrome got its SIGTERM
@@ -50,7 +50,7 @@ func clearProfileLockWithin(profileDir string, grace time.Duration) {
 		if !ok {
 			return
 		}
-		if local, err := os.Hostname(); err == nil && host != "" && host != local {
+		if !lockHostIsLocal(host, pid, profileDir) {
 			return // another machine owns this profile
 		}
 		if _, alive := processCmdline(pid); !alive {
@@ -63,6 +63,32 @@ func clearProfileLockWithin(profileDir string, grace time.Duration) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// lockHostIsLocal reports whether a SingletonLock written under host by pid
+// belongs to this machine, so its PID can be checked here.
+//
+// The hostname alone cannot decide it: a laptop's hostname follows its network
+// (DHCP, mDNS; "macbook-pro.home" yesterday, "mac1.home" today), so a lock left
+// by a Chrome of this very machine looked foreign, was never cleared, and the
+// profile stayed refused for good. A lock is local when its host matches, when
+// a live local process with that PID runs on this profile, or when the profile
+// sits on a local disk: only a network filesystem can be shared with another
+// machine.
+func lockHostIsLocal(host string, pid int, profileDir string) bool {
+	if host == "" {
+		return true
+	}
+	if local, err := os.Hostname(); err == nil && host == local {
+		return true
+	}
+	if cmdline, alive := processCmdline(pid); alive && strings.Contains(cmdline, profileDir) {
+		return true
+	}
+	return !profileOnNetworkFS(profileDir)
+}
+
+// profileOnNetworkFS is replaced in tests to exercise the shared-home path.
+var profileOnNetworkFS = onNetworkFS
 
 // parseSingletonLock splits Chrome's "<hostname>-<pid>" lock target. The
 // hostname itself may contain dashes, so the PID is taken after the last one.
@@ -112,7 +138,7 @@ func checkProfileAvailableWithin(profileDir string, grace time.Duration) error {
 	if !ok {
 		return nil
 	}
-	if local, err := os.Hostname(); err == nil && host != "" && host != local {
+	if !lockHostIsLocal(host, pid, profileDir) {
 		return fmt.Errorf("%w: %s: %w %s", ErrProfileInUse, profileDir, ErrProfileOtherHost, host)
 	}
 	return fmt.Errorf("%w: %s is open in Chrome pid %d", ErrProfileInUse, profileDir, pid)
