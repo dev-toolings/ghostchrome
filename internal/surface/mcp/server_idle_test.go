@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -411,8 +412,20 @@ func TestWithPageBudgetBoundsCall(t *testing.T) {
 	s := New(Options{Headless: true, TimeoutSec: 15})
 	defer s.Close()
 
+	// Launch Chrome first: a cold start takes tens of seconds on a loaded CI
+	// runner and is not what the budget bounds.
+	s.mu.Lock()
+	_, _, err := s.ensurePageLocked()
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+
+	const budget = 300 * time.Millisecond
+	var waited time.Duration
 	start := time.Now()
-	_, err := s.withPageBudget(context.Background(), 300*time.Millisecond, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
+	_, err = s.withPageBudget(context.Background(), budget, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
+		entered := time.Now()
 		if _, ok := page.GetContext().Deadline(); !ok {
 			t.Error("page context has no deadline")
 		}
@@ -421,14 +434,46 @@ func TestWithPageBudgetBoundsCall(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Error("page context not cancelled by the call budget")
 		}
+		waited = time.Since(entered)
 		return mcpgo.NewToolResultText("done"), nil
 	})
 	if err != nil {
 		t.Fatalf("withPageBudget: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 4*time.Second {
-		t.Fatalf("call took %s, budget was 300ms", elapsed)
+	if waited > 4*time.Second {
+		t.Fatalf("the call ran %s inside a %s budget", waited, budget)
 	}
+	// Nothing around the callback may hold the server lock for long either.
+	if elapsed := time.Since(start); elapsed > 30*time.Second {
+		t.Fatalf("call took %s around a %s budget", elapsed, budget)
+	}
+}
+
+// tempHome points HOME at a fresh directory for a test that launches Chrome on
+// a persistent profile. t.TempDir cannot hold it: a Chrome that was just
+// closed still writes to its profile for a moment, and the cleanup of
+// t.TempDir fails the test when it finds the directory changing under it.
+func tempHome(t *testing.T) {
+	t.Helper()
+	home, err := os.MkdirTemp("", "ghostchrome-home-")
+	if err != nil {
+		t.Fatalf("temp home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Cleanup(func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			err := os.RemoveAll(home)
+			if err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Logf("temp home %s not removed: %v", home, err)
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
 }
 
 // Reaper rules of a shared persistent profile, without Chrome: a guest gives
@@ -517,7 +562,7 @@ func TestPersistentProfileIsSharedBetweenServers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires Chrome")
 	}
-	t.Setenv("HOME", t.TempDir())
+	tempHome(t)
 	opts := Options{Headless: true, TimeoutSec: 15, UserProfile: "shared", IdleTimeout: time.Second, PageIdleTimeout: -1}
 	ensure := func(s *Server) (*engine.Browser, *rod.Page, error) {
 		s.mu.Lock()
