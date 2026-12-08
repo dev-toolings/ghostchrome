@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -269,6 +270,18 @@ func TestLockHostIsLocalOnNetworkFS(t *testing.T) {
 		t.Fatalf("start holder: %v", err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	// Between fork and exec, Linux still reports the test binary's command
+	// line: wait for sh to show its own before checking.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if cmdline, _ := processCmdline(cmd.Process.Pid); strings.Contains(cmdline, dir) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("holder never showed the profile path in its command line")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if !lockHostIsLocal("other-machine", cmd.Process.Pid, dir) {
 		t.Fatal("a live local process on the profile must make the lock local")
 	}
