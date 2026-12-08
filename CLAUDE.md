@@ -159,7 +159,7 @@ Documentation-only changes require path and diff checks, not a full test run.
 ### Continuous integration
 
 `.github/workflows/ci.yml` runs on pushes and pull requests to main, and on
-manual dispatch; develop and feature branches get no CI run, so validate them
+manual dispatch; feature branches get no CI run, so validate them
 locally. It checks the Linux build with race detection, lint, the
 10,000-operation browser loop, Linux integration tests, Windows smoke tests,
 both SDKs, the GitHub launcher on Linux and Windows, and the
@@ -174,7 +174,8 @@ publishes only when it passes: GitHub Release binaries and checksums, the
 release, and npm/PyPI packages when `NPM_TOKEN`/`PYPI_TOKEN` are set (a missing
 token is a workflow warning, not a failure). `.github/dependabot.yml` opens
 weekly grouped updates for Go modules, Actions, Bun and the Docker base image
-against `develop`, which reaches `main` through the release merge.
+against `main`, the only long-lived branch: there is no `develop` branch, and
+feature branches merge straight into `main`.
 
 `.github/workflows/security-audit.yml` installs the frozen Bun workspace with
 scripts disabled and runs `bun audit --audit-level=high`, plus the JavaScript

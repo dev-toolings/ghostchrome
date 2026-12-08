@@ -1,7 +1,7 @@
 name: CI
 
 on:
-  # develop and feature branches are validated locally; CI runs only for main.
+  # Feature branches are validated locally; CI runs only for main.
   push:
     branches: [main]
   workflow_dispatch:
@@ -113,7 +113,7 @@ jobs:
     # The GitHub launcher (bunx github:dev-toolings/ghostchrome) downloads the
     # release named by the root package.json. On a tag that release does not
     # exist yet; release.yml smoke-tests the launcher after publishing it.
-    # A version bump reaches develop and main before its tag, so until that
+    # A version bump reaches main before its tag, so until that
     # release is published the job runs the launcher against the latest one.
     if: github.ref_type != 'tag'
     strategy:
