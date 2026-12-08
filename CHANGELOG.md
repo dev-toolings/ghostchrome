@@ -38,6 +38,12 @@ All notable changes to ghostchrome are documented here. The format is based on
   `close` and every later call on it failed with `context deadline exceeded`,
   and the MCP liveness probe replaced it with a blank tab. `tabs list` now reads
   `Target.getTargets` without attaching.
+- Persistent profiles: a `SingletonLock` written under an older hostname was
+  taken for another machine's, never cleared, and the profile refused with
+  `profile is locked by another host` for good. A laptop's hostname follows its
+  network (`macbook-pro.home`, then `mac1.home`). A lock now counts as another
+  machine's only on a network filesystem, unless its PID is a live local process
+  on that profile: on a local disk a dead owner is cleared and a live one joined.
 
 ## [0.8.4] - 2026-12-08
 
