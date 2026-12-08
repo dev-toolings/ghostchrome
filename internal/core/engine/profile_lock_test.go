@@ -261,7 +261,10 @@ func TestLockHostIsLocalOnNetworkFS(t *testing.T) {
 	if lockHostIsLocal("other-machine", deadPID(t), dir) {
 		t.Fatal("dead PID under another host on a network home must stay foreign")
 	}
-	cmd := exec.Command("sh", "-c", "sleep 5", "--user-data-dir="+dir)
+	// A compound command keeps sh alive with its argv: dash (Debian/Ubuntu
+	// /bin/sh) execs a lone "sleep 5" in place, and the profile path vanishes
+	// from the command line the check reads.
+	cmd := exec.Command("sh", "-c", "sleep 5; true", "--user-data-dir="+dir)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start holder: %v", err)
 	}
