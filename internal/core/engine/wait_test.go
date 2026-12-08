@@ -693,7 +693,9 @@ func TestWaitForPageIdleDoesNotHangOnOpenRequest(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- WaitForPage(timed, "idle") }()
 	select {
-	case <-done:
+	case err := <-done:
+		// A timeout error is acceptable here: the test only requires a return.
+		t.Logf("WaitForPage(idle) returned %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("WaitForPage(idle) hung on an open request")
 	}

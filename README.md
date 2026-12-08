@@ -147,8 +147,8 @@ bun add -g github:dev-toolings/ghostchrome   # optional: a global `ghostchrome`
 The launcher downloads the release binary for your platform (Linux/macOS,
 amd64/arm64; Windows amd64), verifies it against the release `checksums.txt`
 and caches it under `~/.ghostchrome/releases/<version>/`; later starts skip
-the download. Pin a version with `github:dev-toolings/ghostchrome#v0.8.3` or
-`GHOSTCHROME_VERSION=v0.8.3`. A container image is also available: see
+the download. Pin a version with `github:dev-toolings/ghostchrome#v0.8.4` or
+`GHOSTCHROME_VERSION=v0.8.4`. A container image is also available: see
 [`docs/cdp.md`](docs/cdp.md).
 
 For exclusive CLI/MCP setup and global Claude/Codex/Grok skill installation,
@@ -299,6 +299,13 @@ your agent → ghostchrome CLI → Rod (Go) → Chrome DevTools Protocol → Chr
 3. **Refs are stable within a snapshot** and replayed on the next command via element-state cache, so `click @3` works without a new selector.
 4. **Output is text first**: no JSON wrapping unless you ask for `--json`. The agent reads what a human would read in DevTools.
 5. **Transparent daemon**: auto-spawns a persistent background Chrome on first use. Named sessions (`-s work`, `-s research`) run parallel isolated browsers. No `serve` needed.
+
+Snapshots include descendant iframes, including cross-origin frames in separate
+renderer processes and frames inside closed shadow roots (up to three frame
+levels). A scoped snapshot keeps frames inside that subtree. Frame refs retain
+their document identity when resolving or recovering after a rerender.
+Browser challenges still depend on the provider's acceptance; stealth is not a
+guarantee. See [the frame investigation](docs/turnstile-frames.md).
 
 Architecture, CLI reference, MCP server, anti-bot, and fast-path docs live in [`docs/`](docs/README.md).
 
@@ -642,3 +649,8 @@ The root keeps the Go module, workspace configuration, and public entry points.
 Use `just build` to check compilation and `just test-all` for the test suites.
 `just install` and `just e2e` build into `.local/bin/`.
 Bun manages `node_modules/` at the workspace root.
+
+
+For Python vehicle lookup services, see the
+[iautos-agent SDK and cache integration guide](docs/iautos-agent-sdk.md) and its
+[bounded cache example](sdk/examples/python/vehicle_cache.py).

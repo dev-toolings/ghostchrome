@@ -5,6 +5,25 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-08
+
+### Security
+- Go toolchain 1.27.4 (GO-2026-6859 in `net/http`; 1.27.3 already covered
+  GO-2026-6809 and the compromised eMudhra intermediates).
+- `github.com/klauspost/compress` 1.20.2 (GO-2026-6865, panic on two-block
+  frames) and `github.com/andybalholm/brotli` 1.2.7 (GO-2026-6888), both
+  reachable through `sites.Replay`.
+- `github.com/mark3labs/mcp-go` 1.8.0 (GO-2026-6911, SSRF and credential
+  leak through unvalidated redirects; not called by ghostchrome).
+- CVE floors from October 2026 for Bun, certifi, uv, pip and the base images.
+
+### Fixed
+- Cross-origin widget frames (for example Turnstile) are routed to their own
+  CDP sessions, so scoped snapshots and refs reach elements inside them.
+- Passive challenge and observation scans read markup through bounded CDP DOM
+  calls instead of Rod's page JavaScript selectors. Page scripts that prevent
+  selector resolution no longer stall an otherwise completed navigation.
+
 ## [0.8.3] - 2026-10-19
 
 ### Changed

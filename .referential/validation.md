@@ -3,6 +3,12 @@
 Use the smallest check that proves the change, then broaden when the touched
 surface is shared.
 
+Frame changes: `go test ./internal/core/engine -run TestFrameExtractionAndInput
+-count=1` checks scoped extraction, closed shadow roots, trusted mouse/keyboard
+input, and ref recovery in same-process, cross-site OOPIF and nested frames.
+It needs Chrome and uses production launcher flags, because Rod's default test
+launcher disables site isolation. `go test -short ./...` skips this browser test.
+
 ## Core Commands
 
 | Command | What it proves |
@@ -58,6 +64,11 @@ Do not start a local dev server unless the user explicitly asks for it.
 
 ## Practical Validation Matrix
 
+Passive navigation inspection regressions:
+`go test ./internal/core/engine -run 'TestChallengeInspection|TestPassiveInspection' -count=1`.
+The selector regression requires Chrome; the deadline regression uses a stalled
+CDP client without a browser or network requests.
+
 | Change type | Minimum validation |
 |---|---|
 | README or docs only | Read rendered markdown or inspect diff. |
@@ -88,3 +99,8 @@ security, and release runs. A successful build alone does not prove CI passed.
 
 `.gitattributes` keeps text files in LF format on every OS. Generated-file
 freshness checks intentionally compare exact bytes, including line endings.
+
+
+The process-local vehicle cache example has focused hermetic coverage:
+`python3 -m unittest discover -s sdk/examples/python -p test_vehicle_cache.py -v`.
+It makes no browser or external HTTP calls.
