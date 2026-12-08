@@ -32,6 +32,12 @@ All notable changes to ghostchrome are documented here. The format is based on
   an element covered by a `CSSPseudoElement` and retried without a deadline;
   its verdict is now checked against ghostchrome's own hit test, and a real
   cover is reported after 2 seconds with the covering element named.
+- `tabs`: a tab the agent did not open (opened by the user or a sign-in flow)
+  became unusable once listed. Listing attached it through a browser clone
+  bounded to 250 ms and rod cached the page with that context, so `switch`,
+  `close` and every later call on it failed with `context deadline exceeded`,
+  and the MCP liveness probe replaced it with a blank tab. `tabs list` now reads
+  `Target.getTargets` without attaching.
 
 ## [0.8.4] - 2026-12-08
 

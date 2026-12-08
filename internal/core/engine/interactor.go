@@ -675,25 +675,29 @@ type TabInfo struct {
 }
 
 // ListTabs returns info for every open tab in the browser.
+//
+// It reads Target.getTargets instead of browser.Pages(): Pages() attaches to
+// every tab and rod caches each attached page with the context of the browser
+// it was called on, shared by all clones. Called on a short-lived clone, a tab
+// first seen here (opened by the user or a sign-in flow) kept an expired
+// context forever, so switching to or closing it failed with "context deadline
+// exceeded". The indexes match Pages(), which switch and close resolve against:
+// both keep the page targets in Target.getTargets order.
 func ListTabs(browser *rod.Browser, currentTargetID string) ([]TabInfo, error) {
-	pages, err := browser.Timeout(250 * time.Millisecond).Pages()
+	list, err := proto.TargetGetTargets{}.Call(browser.Timeout(2 * time.Second))
 	if err != nil {
 		return nil, err
 	}
 	var tabs []TabInfo
-	for i, p := range pages {
-		info, _ := p.Info()
-		title := ""
-		url := ""
-		if info != nil {
-			title = info.Title
-			url = info.URL
+	for _, target := range list.TargetInfos {
+		if target.Type != proto.TargetTargetInfoTypePage {
+			continue
 		}
-		targetID := string(p.TargetID)
+		targetID := string(target.TargetID)
 		tabs = append(tabs, TabInfo{
-			Index:    i,
-			URL:      url,
-			Title:    title,
+			Index:    len(tabs),
+			URL:      target.URL,
+			Title:    target.Title,
 			TargetID: targetID,
 			Active:   currentTargetID != "" && currentTargetID == targetID,
 		})
