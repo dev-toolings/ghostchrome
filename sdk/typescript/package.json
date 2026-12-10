@@ -1,6 +1,6 @@
 {
   "name": "@ghostchrome/sdk",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "TypeScript SDK for ghostchrome \u2014 typed JSONL agent client",
   "type": "module",
   "main": "./dist/index.js",

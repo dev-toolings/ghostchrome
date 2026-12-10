@@ -5,6 +5,8 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
 ### Changed
 - `ghostchrome-mcp` follows Playwright MCP defaults: a visible Chrome where a
   display exists and a persistent `mcp` profile, so a login survives
