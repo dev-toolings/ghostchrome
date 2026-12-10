@@ -5,6 +5,12 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Installer: upgrading over an existing installation failed with `existing
+  unmanaged skill` as soon as a release changed the skill, after the binary had
+  already been replaced. A skill that is still the one the previous install
+  recorded is now replaced, and every refusal happens before the first change.
+
 ## [0.9.0] - 2026-12-10
 
 ### Changed

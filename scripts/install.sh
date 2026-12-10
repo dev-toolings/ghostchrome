@@ -264,30 +264,71 @@ configure_mcp_clients() {
   done
 }
 
+manifest_skill_hash() {
+  [ -f "$MANIFEST" ] || return 0
+  sed -n 's/^[[:space:]]*"skill_sha256"[[:space:]]*:[[:space:]]*"\([[:xdigit:]]*\)".*/\1/p' "$MANIFEST" | head -1
+}
+
+skill_destination() {
+  case "$1" in
+    claude) printf '%s\n' "$HOME/.claude/skills/ghostchrome" ;;
+    codex)  printf '%s\n' "$HOME/.codex/skills/ghostchrome" ;;
+    grok)   printf '%s\n' "$HOME/.grok/skills/ghostchrome" ;;
+  esac
+}
+
+# Sets SKILL_STATE for a client's skill directory: absent, current (already the
+# release's skill) or outdated (the skill the previous install recorded in the
+# manifest, unchanged since: an upgrade replaces it). Anything else was written
+# by someone else and is never overwritten.
+skill_state() {
+  destination=$(skill_destination "$1")
+  if [ ! -e "$destination" ]; then
+    SKILL_STATE=absent
+    return 0
+  fi
+  [ -f "$destination/SKILL.md" ] || die "existing unmanaged skill directory ${destination}"
+  existing_hash=$(sha256_file "$destination/SKILL.md")
+  if [ "$existing_hash" = "$SKILL_HASH" ]; then
+    SKILL_STATE=current
+  elif [ -n "$RECORDED_SKILL_HASH" ] && [ "$existing_hash" = "$RECORDED_SKILL_HASH" ]; then
+    SKILL_STATE=outdated
+  else
+    die "existing unmanaged skill ${destination}; refusing to overwrite it"
+  fi
+}
+
 install_skill_for_client() {
   client="$1"
   source_dir="$SKILL_EXTRACT/ghostchrome"
-  case "$client" in
-    claude) destination="$HOME/.claude/skills/ghostchrome" ;;
-    codex)  destination="$HOME/.codex/skills/ghostchrome" ;;
-    grok)   destination="$HOME/.grok/skills/ghostchrome" ;;
-  esac
-
-  if [ -e "$destination" ]; then
-    [ -f "$destination/SKILL.md" ] || die "existing unmanaged skill directory ${destination}"
-    existing_hash=$(sha256_file "$destination/SKILL.md")
-    [ "$existing_hash" = "$SKILL_HASH" ] || die "existing unmanaged skill ${destination}; refusing to overwrite it"
-    return 0
-  fi
+  skill_state "$client"
+  [ "$SKILL_STATE" = "current" ] && return 0
+  destination=$(skill_destination "$client")
   mkdir -p "$(dirname "$destination")"
   chmod 0700 "$(dirname "$destination")" 2>/dev/null || true
-  cp -R "$source_dir" "$destination"
-  chmod 0700 "$destination"
-  find "$destination" -type f -exec chmod 0600 {} \;
+  # Built next to the destination, then swapped in: an agent never reads a
+  # half-copied skill.
+  staged="${destination}.new.$$"
+  rm -rf "$staged"
+  cp -R "$source_dir" "$staged"
+  chmod 0700 "$staged"
+  find "$staged" -type f -exec chmod 0600 {} \;
   # Skills may ship validation or runnable example scripts. Keep the skill
   # private by default, but preserve execution for those explicitly executable
   # shell assets so a fresh install passes its own validator.
-  find "$destination" -type f -name '*.sh' -exec chmod 0755 {} \;
+  find "$staged" -type f -name '*.sh' -exec chmod 0755 {} \;
+  if [ "$SKILL_STATE" = "outdated" ]; then
+    previous="${destination}.old.$$"
+    rm -rf "$previous"
+    mv "$destination" "$previous"
+    if ! mv "$staged" "$destination"; then
+      mv "$previous" "$destination"
+      die "could not replace the skill in ${destination}; the previous one is back in place"
+    fi
+    rm -rf "$previous"
+  else
+    mv "$staged" "$destination"
+  fi
 }
 
 write_manifest() {
@@ -376,6 +417,13 @@ mkdir -p "$SKILL_EXTRACT"
 tar -xzf "$SKILL_ARCHIVE" -C "$SKILL_EXTRACT"
 [ -f "$SKILL_EXTRACT/ghostchrome/SKILL.md" ] || die "skill archive has no ghostchrome/SKILL.md"
 SKILL_HASH=$(sha256_file "$SKILL_EXTRACT/ghostchrome/SKILL.md")
+RECORDED_SKILL_HASH=$(manifest_skill_hash)
+
+# Every refusal comes before the first change: an install that cannot go
+# through must not leave a new binary next to an old skill and manifest.
+for client in ${CLIENTS//,/ }; do
+  skill_state "$client"
+done
 
 install_binary "$TARGET" "${TMP_DIR}/${ASSET}"
 for client in ${CLIENTS//,/ }; do
