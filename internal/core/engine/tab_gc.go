@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -23,6 +24,39 @@ import (
 //   - In a Chrome it owns (daemon, MCP), pages go back to about:blank after
 //     PageIdleTimeout without activity, so no site keeps running JS or network
 //     while the browser stays warm for the next command.
+
+//   - A Chrome an MCP server launched does not outlive its last tab: once no
+//     tab shows a page any more (OnlyBlankTabs), the server quits it instead of
+//     leaving an empty window on the user's screen.
+
+// IsBlankTabURL reports whether a tab shows nothing anybody would come back to:
+// a fresh tab, or the page the idle cleanup leaves behind.
+func IsBlankTabURL(tabURL string) bool {
+	if tabURL == "" || tabURL == "about:blank" {
+		return true
+	}
+	return strings.HasPrefix(tabURL, "chrome://newtab") || strings.HasPrefix(tabURL, "chrome://new-tab-page")
+}
+
+// OnlyBlankTabs reports whether no tab of the browser shows a page: it has no
+// tab at all, or every tab is blank. Like ListTabs it reads the target list
+// without attaching to any tab. An error means the answer is unknown: callers
+// must then leave the browser alone.
+func (b *Browser) OnlyBlankTabs() (bool, error) {
+	if b == nil || b.browser == nil {
+		return false, errors.New("no browser")
+	}
+	list, err := proto.TargetGetTargets{}.Call(b.browser.Timeout(2 * time.Second))
+	if err != nil {
+		return false, err
+	}
+	for _, target := range list.TargetInfos {
+		if target.Type == proto.TargetTargetInfoTypePage && !IsBlankTabURL(target.URL) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
 
 // DefaultPageIdleTimeout is how long an owned Chrome keeps idle pages loaded.
 const DefaultPageIdleTimeout = 5 * time.Minute

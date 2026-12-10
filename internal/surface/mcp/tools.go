@@ -767,6 +767,12 @@ func (s *Server) handleTabs(ctx context.Context, req mcpgo.CallToolRequest) (*mc
 		case "switch":
 			return mcpgo.NewToolResultText(fmt.Sprintf("switched to tab %d: %s", index, tabURL(out))), nil
 		case "close":
+			// The agent is done with its tabs: do not leave an empty window of
+			// a Chrome this server launched on the user's screen.
+			if s.nothingLeftOpenLocked() {
+				s.quitAfterCall = true
+				return mcpgo.NewToolResultText(fmt.Sprintf("closed tab %d; no page left open: Chrome quit (it relaunches on the next call)", index)), nil
+			}
 			return mcpgo.NewToolResultText(fmt.Sprintf("closed tab %d", index)), nil
 		case "new":
 			label := tabURL(out)

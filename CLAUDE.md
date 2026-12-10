@@ -217,7 +217,10 @@ one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists. Several
 servers on one profile share one Chrome: the first launches and owns it, the
 others join it through the profile's `DevToolsActivePort` and work in a tab of
 their own (`internal/core/engine/profile_share.go`, `openBrowserLocked` in
-`internal/surface/mcp/server.go`). Details: `docs/mcp.md`.
+`internal/surface/mcp/server.go`). A Chrome the server launched quits with its
+last page: when `tabs close` leaves no tab showing a page, and, for a visible
+Chrome, when it is idle in that state (`nothingLeftOpenLocked`). Details:
+`docs/mcp.md`.
 
 When designing new commands, flags, or SDK call paths, assume the implicit daemon is
 the default execution context. `--connect=auto`, explicit `--connect ws://...`, and

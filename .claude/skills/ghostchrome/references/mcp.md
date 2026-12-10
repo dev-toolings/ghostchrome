@@ -126,6 +126,14 @@ The default idle timeout is 5 minutes. The MCP process remains available while
 the browser is released; the next browser tool call recreates the context. This
 keeps idle RSS bounded without requiring a client re-registration.
 
+A visible Chrome (the default where a display exists) is treated as a live user
+session: its pages are never blanked. It is the agent's job not to leave a
+window behind: when the browsing task is done, close every tab opened during it
+with `tabs` `close`. Once no tab shows a page any more, the Chrome this server
+launched quits by itself (the result says `Chrome quit`) and relaunches on the
+next call. A visible Chrome left idle with only blank tabs also quits after the
+idle timeout. Never kill Chrome processes to close the window.
+
 Several agent sessions can run at once on the same profile. The first server
 launches Chrome; each later one joins it and works in a window of its own with
 the same logins. `tabs` then lists the tabs of every session: drive only your

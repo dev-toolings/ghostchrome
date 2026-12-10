@@ -18,6 +18,13 @@ All notable changes to ghostchrome are documented here. The format is based on
   with an actionable `profile is already in use` error.
 
 ### Fixed
+- MCP: a visible Chrome stayed open for as long as the agent session lived.
+  Closing the tabs an agent had opened left the first blank tab (or, on macOS,
+  a Chrome with no window) behind, and the idle reaper never released a visible
+  Chrome. The Chrome a server launched now quits with its last page: when
+  `tabs` `close` leaves no tab showing a page, and when a visible Chrome is idle
+  in that state. It relaunches on the next call. Pages in use, attached Chromes
+  and a Chrome another session works in are left alone.
 - macOS: `Headless` launched a visible Chrome. Rod's `HeadlessNew(false)`
   deleted the legacy `--headless` flag set just before it.
 - MCP: the idle reaper released Chrome right after any tool call longer than

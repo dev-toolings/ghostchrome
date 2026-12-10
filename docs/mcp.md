@@ -56,7 +56,7 @@ The standalone `ghostchrome-mcp` binary follows Playwright MCP defaults:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `GHOSTCHROME_HEADLESS` | `false` on macOS/Windows and on Linux with `DISPLAY`/`WAYLAND_DISPLAY`, `true` otherwise | `true` hides Chrome. A visible Chrome is a live user session: the idle reaper never closes it. |
+| `GHOSTCHROME_HEADLESS` | `false` on macOS/Windows and on Linux with `DISPLAY`/`WAYLAND_DISPLAY`, `true` otherwise | `true` hides Chrome. A visible Chrome is a live user session: the idle reaper never blanks its pages, and quits it only once no tab shows a page any more (see below). |
 | `GHOSTCHROME_PROFILE` | `mcp` | Persistent profile under `~/.ghostchrome/profiles/NAME/`: cookies and logins survive restarts. `agent`/`human` select the output profile, not a directory. |
 | `GHOSTCHROME_ISOLATED` | `false` | `true` uses a throwaway profile. Conflicts with an explicit `GHOSTCHROME_PROFILE`. |
 
@@ -69,6 +69,12 @@ and emulation are not.
 
 - A guest closes only its own tab: when its session ends, and when it goes idle
   in a headless Chrome. A visible window stays open like the owner's.
+- The Chrome a server launched does not outlive its last page. When `tabs`
+  `close` leaves no tab showing a page (none at all, or only blank ones) and no
+  guest is attached, Chrome quits at once; a visible Chrome left idle in that
+  state quits after `GHOSTCHROME_IDLE_TIMEOUT`. The next tool call relaunches
+  it on the same profile. An agent that closes the tabs it opened therefore
+  leaves no empty window on the user's screen.
 - The owner neither blanks pages nor releases Chrome while a guest is attached.
   Guests are recorded as lease files under `.ghostchrome-tenants/` in the
   profile; a lease whose process is gone stops counting.
@@ -407,12 +413,18 @@ Upload file(s) to a file input element. Gated by policy `allow_upload`.
 
 ### `tabs`
 
-List, switch, or close browser tabs.
+List, switch, close, or open browser tabs.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
-| `action` | enum | `list` | `list`, `switch`, `close`. |
+| `action` | enum | `list` | `list`, `switch`, `close`, `new`. |
 | `index` | number | — | Tab index (required for `switch`/`close`). |
+| `url` | string | — | URL for `new` (a blank tab when omitted). |
+
+Close the tabs you opened when the task is done. Once no tab shows a page any
+more, the Chrome this server launched quits (the result says so) and relaunches
+on the next call. A Chrome the server attached to, or one another session still
+works in, is never quit this way.
 
 ---
 

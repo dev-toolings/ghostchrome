@@ -92,7 +92,11 @@ type Server struct {
 	// tenantRelease is set while the server works as a guest in the Chrome
 	// another server launched on profileDir: it drops the lease that tells that
 	// owner a guest is present. Nil when this server owns its Chrome.
-	tenantRelease  func()
+	tenantRelease func()
+	// quitAfterCall is set by a tool call that left no tab showing a page in
+	// a Chrome this server launched: the browser is released once the call has
+	// finished using it (withPageBudget).
+	quitAfterCall  bool
 	lastActivity   time.Time // updated on every ensurePageLocked; drives the idle reaper
 	pagesBlanked   bool      // the page-idle stage ran since the last tool call
 	lastRecovery   string    // last target/browser recovery reason for diagnostics
@@ -262,9 +266,20 @@ func (s *Server) reapIfIdle() {
 			fmt.Fprintf(os.Stderr, "[ghostchrome mcp] idle for %s: closing its tab in the attached Chrome\n", s.opts.PageIdleTimeout)
 			s.closeLocked()
 		}
-	case s.opts.Connect != "" || !s.opts.Headless:
-		// A named ghostchrome session (its serve daemon cleans its pages) or a
-		// headed Chrome, which is a live user session.
+	case s.opts.Connect != "":
+		// A named ghostchrome session: its serve daemon cleans its pages.
+		return
+	case !s.opts.Headless:
+		// A headed Chrome is a live user session: its pages are never blanked,
+		// and a guest keeps its tab. What is not kept is a window nobody uses.
+		// Once the server that launched it has been idle for IdleTimeout and
+		// no tab shows a page any more, Chrome quits (and relaunches on the
+		// next call) instead of sitting empty on the user's screen for as long
+		// as the agent session lives.
+		if releaseDue && s.nothingLeftOpenLocked() {
+			fmt.Fprintf(os.Stderr, "[ghostchrome mcp] idle for %s with no page open: quitting chrome (relaunches on next call)\n", s.opts.IdleTimeout)
+			s.closeLocked()
+		}
 		return
 	case s.tenantRelease != nil:
 		// A guest in the Chrome another server owns holds one tab there: it
@@ -292,6 +307,21 @@ func (s *Server) reapIfIdle() {
 			s.ops.SetRefs(nil)
 		}
 	}
+}
+
+// nothingLeftOpenLocked reports whether this server holds a Chrome it launched
+// in which nothing is left to look at: no guest works in it and no tab shows a
+// page (none at all, or only blank ones). False whenever that cannot be
+// established. Caller MUST hold s.mu.
+func (s *Server) nothingLeftOpenLocked() bool {
+	if s.closed || s.browser == nil || s.opts.Connect != "" || s.tenantRelease != nil {
+		return false
+	}
+	if engine.ProfileTenants(s.profileDir) > 0 {
+		return false
+	}
+	blank, err := s.browser.OnlyBlankTabs()
+	return err == nil && blank
 }
 
 // foreignChrome reports whether the server drives a Chrome it does not own:
@@ -737,6 +767,15 @@ func (s *Server) withPageBudget(ctx context.Context, budget time.Duration, fn fu
 	defer stop()
 	defer cancel()
 	s.bindOps(page.Context(opCtx))
+	// Registered first so it runs last, after syncFromOps has read the op
+	// layer: the browser a call asked to quit is released only once nothing
+	// in this call uses it any more.
+	defer func() {
+		if s.quitAfterCall {
+			s.quitAfterCall = false
+			s.closeLocked()
+		}
+	}()
 	defer s.syncFromOps(page)
 	return fn(page.Context(opCtx))
 }

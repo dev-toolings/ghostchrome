@@ -110,3 +110,68 @@ func TestTabsOnTabOpenedOutsideTheServer(t *testing.T) {
 		t.Fatalf("after close: %+v, want only the active outside tab", tabs)
 	}
 }
+
+// An agent that closes its tabs is done browsing. In a Chrome the server
+// launched, the last close used to leave an empty window behind (the first
+// about:blank tab, or no tab at all on macOS) for as long as the agent session
+// lived, since nothing ever quits a visible Chrome. Now Chrome quits with its
+// last page and the next call relaunches it.
+func TestTabsCloseQuitsChromeWithItsLastPage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	s := New(Options{Headless: true, TimeoutSec: 15})
+	defer s.Close()
+	held := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.browser != nil
+	}
+	open := func(title string) {
+		t.Helper()
+		if isErr, text := callTool(t, s.handleTabs, map[string]any{"action": "new", "url": "data:text/html,<title>" + title + "</title>" + title}); isErr {
+			t.Fatalf("open %s: %s", title, text)
+		}
+	}
+	closeTab := func(title string) string {
+		t.Helper()
+		isErr, text := callTool(t, s.handleTabs, map[string]any{"action": "close", "index": tabIndex(t, listedTabs(t, s), title)})
+		if isErr {
+			t.Fatalf("close %s: %s", title, text)
+		}
+		return text
+	}
+
+	// The tab Chrome starts with stays blank; the agent works in two of its own.
+	open("first")
+	open("second")
+	if text := closeTab("first"); strings.Contains(text, "quit") || !held() {
+		t.Fatalf("closing one of two pages: %q, browser held=%v; want Chrome kept", text, held())
+	}
+	// Only the blank tab is left once the second page goes: nothing to look at.
+	if text := closeTab("second"); !strings.Contains(text, "Chrome quit") || held() {
+		t.Fatalf("closing the last page: %q, browser held=%v; want Chrome quit", text, held())
+	}
+
+	// The next call relaunches a fresh Chrome.
+	tabs := listedTabs(t, s)
+	if !held() || len(tabs) != 1 || !engine.IsBlankTabURL(tabs[0].URL) {
+		t.Fatalf("after the quit: held=%v tabs=%+v, want a relaunched Chrome on one blank tab", held(), tabs)
+	}
+
+	// While another server works in this Chrome, it is not this server's to quit.
+	s.mu.Lock()
+	s.profileDir = t.TempDir()
+	dir := s.profileDir
+	s.mu.Unlock()
+	release, err := engine.RegisterProfileTenant(dir)
+	if err != nil {
+		t.Fatalf("register a guest: %v", err)
+	}
+	open("shared")
+	if text := closeTab("shared"); strings.Contains(text, "quit") || !held() {
+		release()
+		t.Fatalf("closing the last page with a guest attached: %q, browser held=%v; want Chrome kept", text, held())
+	}
+	release()
+}

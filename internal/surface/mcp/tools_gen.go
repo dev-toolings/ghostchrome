@@ -135,7 +135,7 @@ func toolDefs() []toolDef {
 		), (*Server).handleSwipe},
 
 		{mcpgo.NewTool("tabs",
-			mcpgo.WithDescription("List open browser tabs with their URLs, titles, and indices. Use the index with 'switch' action to change the active tab."),
+			mcpgo.WithDescription("List open browser tabs with their URLs, titles, and indices. Use the index with 'switch' action to change the active tab. When the task is done, close the tabs you opened: once no tab shows a page any more, the Chrome this server launched quits (it relaunches on the next call) instead of leaving an empty window open."),
 			mcpgo.WithString("action", mcpgo.Description("list (default), switch, close, new"), mcpgo.Enum("list", "switch", "close", "new"), mcpgo.DefaultString("list")),
 			mcpgo.WithNumber("index", mcpgo.Description("Tab index for switch/close actions")),
 			mcpgo.WithString("url", mcpgo.Description("URL for action=new (blank tab when omitted)")),

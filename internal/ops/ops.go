@@ -606,7 +606,7 @@ func Catalog() []Op {
 			},
 			Surfaces: []string{"jsonl", "mcp"},
 			MCP: &SurfaceSpec{
-				Description: "List open browser tabs with their URLs, titles, and indices. Use the index with 'switch' action to change the active tab.",
+				Description: "List open browser tabs with their URLs, titles, and indices. Use the index with 'switch' action to change the active tab. When the task is done, close the tabs you opened: once no tab shows a page any more, the Chrome this server launched quits (it relaunches on the next call) instead of leaving an empty window open.",
 				Args: []SurfaceArg{
 					{Name: "action", Type: ArgString, Description: "list (default), switch, close, new", Enum: []string{"list", "switch", "close", "new"}, Default: "list"},
 					{Name: "index", Type: ArgNumber, Description: "Tab index for switch/close actions"},

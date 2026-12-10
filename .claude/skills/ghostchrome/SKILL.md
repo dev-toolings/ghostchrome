@@ -222,8 +222,11 @@ payment steps as checkpoints requiring explicit confirmation when they have
 external side effects.
 
 Close the active flow when work is complete. In CLI mode, stop the named session;
-use `--purge` only for disposable profiles. In MCP mode, send the protocol close
-or allow the client to close stdin. Run `ghostchrome setup doctor --strict` for
+use `--purge` only for disposable profiles. In MCP mode, close the tabs opened
+during the task with `tabs` `close` as soon as browsing is done: the Chrome the
+server launched quits with its last page, so no window stays on the user's
+screen while the agent session lives on. At the end of the session, send the
+protocol close or allow the client to close stdin. Run `ghostchrome setup doctor --strict` for
 an orphan process, missing CDP endpoint, or dependency failure. Do not kill
 unrelated Chrome instances or remove `~/.ghostchrome/profiles` as a blanket fix.
 

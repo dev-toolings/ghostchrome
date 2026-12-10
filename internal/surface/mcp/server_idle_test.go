@@ -661,3 +661,64 @@ func TestPersistentProfileIsSharedBetweenServers(t *testing.T) {
 		t.Fatalf("relaunched page: %v", err)
 	}
 }
+
+// A visible Chrome is a live user session: the reaper never blanks its pages
+// nor quits it while a tab shows something. It used to never quit it at all,
+// so the empty window an agent left behind stayed on screen for days. Once
+// idle with nothing but blank tabs, it now quits.
+func TestReapIfIdleHeadedQuitsOnlyAnEmptyWindow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	s := New(Options{Headless: true, TimeoutSec: 15, IdleTimeout: time.Second, PageIdleTimeout: time.Second})
+	defer s.Close()
+	s.mu.Lock()
+	_, page, err := s.ensurePageLocked()
+	// Launched headless so the test runs without a display; the reaper only
+	// reads the option, and from here on treats this Chrome as a visible one.
+	s.opts.Headless = false
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	idle := func() bool {
+		s.mu.Lock()
+		s.lastActivity = time.Now().Add(-time.Hour)
+		s.mu.Unlock()
+		s.reapIfIdle()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.browser != nil
+	}
+
+	if err := page.Navigate("data:text/html,<title>in use</title>in use"); err != nil {
+		t.Fatalf("navigate: %v", err)
+	}
+	// The target list (what the reaper reads) follows a raw navigation with a
+	// short delay: wait for the page before looking at it.
+	if err := page.Timeout(5 * time.Second).WaitLoad(); err != nil {
+		t.Fatalf("wait load: %v", err)
+	}
+	if !idle() {
+		t.Fatal("a visible Chrome showing a page was quit")
+	}
+	if title, err := page.Timeout(5 * time.Second).Eval("() => document.title"); err != nil || title.Value.Str() != "in use" {
+		t.Fatalf("the page of a visible Chrome was touched: title=%v err=%v", title, err)
+	}
+
+	if err := page.Navigate("about:blank"); err != nil {
+		t.Fatalf("navigate to blank: %v", err)
+	}
+	if idle() {
+		t.Fatal("an idle visible Chrome with only a blank tab was left open")
+	}
+
+	// The next call relaunches it.
+	s.mu.Lock()
+	_, _, err = s.ensurePageLocked()
+	relaunched := s.browser != nil
+	s.mu.Unlock()
+	if err != nil || !relaunched {
+		t.Fatalf("relaunch after the quit: err=%v held=%v", err, relaunched)
+	}
+}
