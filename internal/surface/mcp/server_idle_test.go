@@ -713,8 +713,9 @@ func TestReapIfIdleHeadedQuitsOnlyAnEmptyWindow(t *testing.T) {
 		t.Fatal("an idle visible Chrome with only a blank tab was left open")
 	}
 
-	// The next call relaunches it.
+	// The next call relaunches it (headless again: a runner has no display).
 	s.mu.Lock()
+	s.opts.Headless = true
 	_, _, err = s.ensurePageLocked()
 	relaunched := s.browser != nil
 	s.mu.Unlock()
