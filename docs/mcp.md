@@ -28,14 +28,19 @@ Add it to your agent (one-time):
 
 ```bash
 # Claude Code (Anthropic)
-claude mcp add ghostchrome -- ghostchrome mcp --stealth
+claude mcp add ghostchrome -- ghostchrome mcp
 
 # Codex (OpenAI)
-codex mcp add ghostchrome -- ghostchrome mcp --stealth
+codex mcp add ghostchrome -- ghostchrome mcp
 
 # Cursor — add to settings.json mcpServers:
-#   "ghostchrome": { "command": "ghostchrome", "args": ["mcp", "--stealth"] }
+#   "ghostchrome": { "command": "ghostchrome", "args": ["mcp"] }
 ```
+
+A visible Chrome keeps its real identity (user agent, Client Hints, languages,
+screen, window size). Leave stealth off for sign-ins: its patches replace some
+of these values with fixed ones, and a site can refuse a login over a browser
+that contradicts itself.
 
 The flag `--stealth` enables the bundled fingerprint patches + script
 blocker. Drop it for plain headless Chrome. All global ghostchrome flags
@@ -91,6 +96,12 @@ joined: the call fails with `profile is already in use`. Close that Chrome, or
 set `GHOSTCHROME_ISOLATED=true` or another `GHOSTCHROME_PROFILE`. Google can
 refuse a sign-in typed into an automated Chrome; `ghostchrome import-profile`
 copies an already signed-in Chrome profile instead.
+
+A click that opens a popup continues in that popup. When the popup closes
+itself, as OAuth consent windows do, the server returns to the page that opened
+it and the tool result says so. A popup that opens later, after a script waited
+for a response, is not selected automatically: the next `snapshot` of its opener
+gives its tab index for `tabs switch`.
 
 Every tool call has a 2-minute deadline (longer for an `eval` that asks for
 more), so a wait that never resolves fails instead of blocking the calls

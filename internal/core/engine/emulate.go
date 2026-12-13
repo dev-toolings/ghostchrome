@@ -312,7 +312,7 @@ func ApplyUserAgentLocale(page *rod.Page, ua string, locale string) error {
 		if err != nil {
 			return err
 		}
-		req.AcceptLanguage = acceptLanguage
+		req.AcceptLanguage = languageList(acceptLanguage)
 	}
 	if err := req.Call(page); err != nil {
 		return fmt.Errorf("user-agent override: %w", err)

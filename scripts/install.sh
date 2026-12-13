@@ -189,7 +189,7 @@ write_toml_server() {
     cat "$config" > "$tmp"
     [ ! -s "$tmp" ] || printf '\n' >> "$tmp"
   fi
-  printf '[mcp_servers.ghostchrome]\ncommand = "%s"\nargs = []\nenabled = true\n\n[mcp_servers.ghostchrome.env]\nGHOSTCHROME_STEALTH = "true"\n' "$command_path" >> "$tmp"
+  printf '[mcp_servers.ghostchrome]\ncommand = "%s"\nargs = []\nenabled = true\n' "$command_path" >> "$tmp"
   chmod 0600 "$tmp"
   mv "$tmp" "$config"
 }
@@ -226,7 +226,6 @@ if existing is None:
         "type": "stdio",
         "command": command,
         "args": [],
-        "env": {"GHOSTCHROME_STEALTH": "true"},
     }
 
 directory = os.path.dirname(path) or "."

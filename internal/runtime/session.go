@@ -163,6 +163,15 @@ func (s *Session) Shutdown() {
 // once a page exists.
 func (s *Session) EnsurePage() (*engine.Browser, *rod.Page, error) {
 	if s.page != nil {
+		// Rod cancels a page's context when its target goes away. A bound
+		// surface recovers its own page, and its context may be a request's.
+		if !s.external && s.page.GetContext().Err() != nil {
+			if opener := s.browser.OpenerOfClosed(s.page); opener != nil {
+				if err := s.adoptPage(s.browser, opener); err != nil {
+					return nil, nil, fmt.Errorf("return to popup opener: %w", err)
+				}
+			}
+		}
 		return s.browser, s.page, nil
 	}
 	if s.external {
@@ -363,10 +372,34 @@ func snapshotModeFromArgs(raw json.RawMessage) engine.SnapshotMode {
 	return mode
 }
 
-// mutationResult honours none/diff/full. snapshot=full returns the skeleton
+// openerCaptureTimeout bounds the observation of the opener. Its page outlives
+// the request whose context ended together with the popup.
+const openerCaptureTimeout = 10 * time.Second
+
+// mutationResult reports the page after an action. When the action closed the
+// popup it ran in (an OAuth consent button), the session returns to the opener
+// and reports that page instead of failing a completed action.
+func (s *Session) mutationResult(b *engine.Browser, page *rod.Page, prev *engine.PageSnapshot, mode engine.SnapshotMode) (any, error) {
+	out, err := s.observeMutation(b, page, prev, mode)
+	if err == nil {
+		return out, nil
+	}
+	opener := b.OpenerOfClosed(page)
+	if opener == nil {
+		return nil, err
+	}
+	if aerr := s.adoptPage(b, opener); aerr != nil {
+		return nil, errors.Join(err, fmt.Errorf("return to popup opener: %w", aerr))
+	}
+	scoped := opener.Timeout(openerCaptureTimeout)
+	defer scoped.CancelTimeout()
+	return s.observeMutation(b, scoped, prev, mode)
+}
+
+// observeMutation honours none/diff/full. snapshot=full returns the skeleton
 // ExtractionResult (same shape as extract) so agents can keep refs without a
 // second extract call. none skips AX work after the mutation.
-func (s *Session) mutationResult(b *engine.Browser, page *rod.Page, prev *engine.PageSnapshot, mode engine.SnapshotMode) (any, error) {
+func (s *Session) observeMutation(b *engine.Browser, page *rod.Page, prev *engine.PageSnapshot, mode engine.SnapshotMode) (any, error) {
 	failure := func(err error) (any, error) {
 		// Classify explicitly: a completed click must not become a retryable
 		// timeout and execute twice merely because observation failed.

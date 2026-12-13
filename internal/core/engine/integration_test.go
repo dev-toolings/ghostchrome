@@ -190,6 +190,12 @@ func TestDefaultPageProfileAppliesHeadersLanguageAndViewport(t *testing.T) {
 	if !strings.Contains(acceptLanguage, "fr-FR") {
 		t.Fatalf("expected Accept-Language to contain fr-FR, got %q", acceptLanguage)
 	}
+	if strings.Contains(acceptLanguage, ";q=0.9;q=") {
+		t.Fatalf("Accept-Language carries duplicated weights: %q", acceptLanguage)
+	}
+	if langs, err := EvalJS(page, `navigator.languages.join()`, "", nil); err != nil || strings.Contains(langs, ";") {
+		t.Fatalf("navigator.languages = %q, err %v: want bare language tags", langs, err)
+	}
 	if upgradeInsecure != "1" {
 		t.Fatalf("expected Upgrade-Insecure-Requests=1, got %q", upgradeInsecure)
 	}

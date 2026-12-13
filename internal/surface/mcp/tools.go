@@ -133,7 +133,19 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 		if err != nil {
 			return errResult(fmt.Errorf("extract: %w", err))
 		}
-		extracted, _ := out.(*engine.ExtractionResult)
+		extracted, ok := out.(*engine.ExtractionResult)
+		if !ok || extracted == nil {
+			return errResult(fmt.Errorf("extract: no DOM result"))
+		}
+		// A popup opened after the click returned is not selected on its own:
+		// say where it is instead of leaving a sign-in waiting unseen.
+		popups, err := engine.PendingPopups(page)
+		if err != nil {
+			extracted.Warnings = append(extracted.Warnings, fmt.Sprintf("list popups: %v", err))
+		}
+		for _, popup := range popups {
+			extracted.Warnings = append(extracted.Warnings, fmt.Sprintf("this page opened a popup in tab %d (%s), use tabs switch to work in it", popup.Index, popup.URL))
+		}
 
 		// Build a PreviewResult equivalent from observer + extract so the
 		// output shape stays consistent with the URL-provided path.
@@ -260,7 +272,7 @@ func (s *Server) handleClick(ctx context.Context, req mcpgo.CallToolRequest) (*m
 		if err != nil {
 			return errResult(fmt.Errorf("click %s: %w", ref, err))
 		}
-		return mutationResult(mode, out, fmt.Sprintf("clicked %s", ref))
+		return mutationResult(mode, out, fmt.Sprintf("clicked %s", ref)+s.popupNotice(page))
 	})
 }
 
@@ -283,7 +295,7 @@ func (s *Server) handleType(ctx context.Context, req mcpgo.CallToolRequest) (*mc
 		if submit {
 			summary += " + Enter"
 		}
-		return mutationResult(mode, out, summary)
+		return mutationResult(mode, out, summary+s.popupNotice(page))
 	})
 }
 
@@ -326,7 +338,7 @@ func (s *Server) handlePress(ctx context.Context, req mcpgo.CallToolRequest) (*m
 		if ref != "" {
 			summary = fmt.Sprintf("pressed %s on %s", key, ref)
 		}
-		return mutationResult(engine.SnapshotModeDiff, out, summary)
+		return mutationResult(engine.SnapshotModeDiff, out, summary+s.popupNotice(page))
 	})
 }
 
@@ -908,6 +920,20 @@ func mutationResult(mode engine.SnapshotMode, out any, summary string) (*mcpgo.C
 		return jsonResult(out, summary+"\n"+engine.FormatDiff(diff))
 	}
 	return jsonResult(out, summary)
+}
+
+// popupNotice tells the agent that an action moved it to another page: into the
+// popup it opened, or back to the opener once the popup closed itself.
+func (s *Server) popupNotice(before *rod.Page) string {
+	now := s.ops.Page()
+	if now == nil || now.TargetID == before.TargetID {
+		return ""
+	}
+	notice := " (popup closed, back on its opener)"
+	if engine.IsPopupOf(now, before) {
+		notice = " (popup opened, now working in it)"
+	}
+	return notice
 }
 
 // tabURL reads the url a tabs op reports for the target it switched to or

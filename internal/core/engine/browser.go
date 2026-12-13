@@ -405,11 +405,15 @@ type BrowserOpts struct {
 	TargetTabIndex *int
 
 	// ApplyProfile, when true, installs ghostchrome's default UA / viewport
-	// profile on whichever page Page() resolves to. In auto-launch mode it
-	// is on by default (the page is ours). In connected mode it must be
-	// explicit — mutating a foreign Chrome tab violates the runtime policy
+	// profile on whichever page Page() resolves to. It is on by default for a
+	// headless Chrome we launch. A visible one keeps its own identity, see
+	// installsDefaultProfile. In connected mode it must be explicit — mutating a foreign Chrome tab violates the runtime policy
 	// stated in CLAUDE.md.
 	ApplyProfile bool
+
+	// VisibleOwner is set when ConnectURL points at a visible Chrome that
+	// ghostchrome launched: its pages keep the browser's own identity.
+	VisibleOwner bool
 
 	// ManagedSession is set when ConnectURL points at a Chrome ghostchrome
 	// itself spawned and owns (the transparent daemon or an explicit
@@ -518,10 +522,12 @@ func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 		}
 	}
 
-	// Auto-launch always applies our profile (the page is ours). Connected
-	// mode only applies it when the caller explicitly asked — never on a
-	// foreign user tab by default.
-	applyProfile := opts.ApplyProfile || connectURL == ""
+	applyProfile := installsDefaultProfile(opts)
+	if keepsOwnIdentity(opts) {
+		// Rod otherwise emulates a 1280x800 laptop with Chrome 114 in English
+		// on every target it attaches to, OAuth popups included.
+		b.NoDefaultDevice()
+	}
 
 	continuousLogPath := ""
 	if connectURL != "" && opts.ManagedSession {
@@ -549,6 +555,24 @@ func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 	}
 	_ = watcherFor(out.browser)
 	return out, nil
+}
+
+// installsDefaultProfile reports whether pages get the fixed UA, language and
+// viewport. Headless Chrome needs them. A visible Chrome already reports a
+// coherent identity: overriding part of it contradicts the rest (Client Hints,
+// GPU, screen, window), and sites refuse sign-ins over such contradictions.
+// A foreign Chrome is only changed when the caller asks for it.
+func installsDefaultProfile(opts BrowserOpts) bool {
+	return opts.ApplyProfile || (opts.ConnectURL == "" && (opts.Headless || opts.Invisible))
+}
+
+// keepsOwnIdentity reports whether the browser is a visible one ghostchrome
+// launched, whose pages must get no emulation unless it is requested.
+func keepsOwnIdentity(opts BrowserOpts) bool {
+	if opts.ConnectURL != "" {
+		return opts.VisibleOwner && !opts.ApplyProfile
+	}
+	return opts.ProviderFunc == nil && !installsDefaultProfile(opts)
 }
 
 func browserOwnership(opts BrowserOpts, ownedLauncher *launcher.Launcher, providerCleanup func()) Ownership {
@@ -861,7 +885,7 @@ func (b *Browser) Page() (page *rod.Page, err error) {
 // ReacquirePage drops the cached page handle and resolves a new live page
 // from the same browser connection. It is intended for long-lived callers
 // (MCP/JSONL) after a target was closed or replaced while Chrome itself is
-// still alive. The previous target's persisted snapshot is discarded so refs
+// still alive. A closed popup leads back to the page that opened it. The previous target's persisted snapshot is discarded so refs
 // from the dead target cannot be used against the replacement page.
 //
 // ReacquirePage never launches or reconnects Chrome. Callers that cannot
@@ -880,6 +904,12 @@ func (b *Browser) ReacquirePage(previous *rod.Page) (*rod.Page, error) {
 		// replacement happens to be assigned the same logical tab index.
 		if err := b.deleteSnapshot(previous.TargetID); err != nil {
 			return nil, fmt.Errorf("discard stale page snapshot: %w", err)
+		}
+		if opener := b.OpenerOfClosed(previous); opener != nil {
+			if err := b.SetCurrentPage(opener); err != nil {
+				return nil, fmt.Errorf("return to popup opener: %w", err)
+			}
+			return opener, nil
 		}
 	}
 	return b.Page()

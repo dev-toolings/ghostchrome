@@ -358,6 +358,9 @@ func SubmitOnElement(page *rod.Page, el *rod.Element) error {
 		return fmt.Errorf("focus before submit: %w", err)
 	}
 	if err := page.Keyboard.Type(input.Enter); err != nil {
+		if closedByKey(page, err) {
+			return nil
+		}
 		return fmt.Errorf("submit: %w", err)
 	}
 	settleAfterAction(page, 0)
@@ -623,6 +626,9 @@ func PressKey(page *rod.Page, key string, ref string, snapshot *PageSnapshot) er
 	}
 	err := page.Keyboard.Type(k)
 	if err != nil {
+		if closedByKey(page, err) {
+			return nil
+		}
 		return fmt.Errorf("press: %w", err)
 	}
 	switch {

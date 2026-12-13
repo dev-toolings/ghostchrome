@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"runtime"
+	"strings"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
@@ -29,6 +30,19 @@ func uaProfile() (string, string) {
 	}
 }
 
+// languageList drops the quality values of an Accept-Language header. The CDP
+// user-agent override expects the bare list: Chrome derives the header from it
+// and adds the weights, so passing them produced "fr;q=0.9;q=0.9" on the wire
+// and "fr;q=0.9" in navigator.languages.
+func languageList(header string) string {
+	parts := strings.Split(header, ",")
+	for i, part := range parts {
+		lang, _, _ := strings.Cut(part, ";")
+		parts[i] = strings.TrimSpace(lang)
+	}
+	return strings.Join(parts, ",")
+}
+
 // ApplyDefaultPageProfile installs the baseline browser profile used by normal
 // pages. Stealth mode can still layer stronger anti-detection overrides later.
 //
@@ -46,7 +60,7 @@ func ApplyDefaultPageProfile(page *rod.Page) error {
 	}
 	if err := (proto.NetworkSetUserAgentOverride{
 		UserAgent:      ua,
-		AcceptLanguage: defaultAcceptLanguage,
+		AcceptLanguage: languageList(defaultAcceptLanguage),
 		Platform:       platform,
 	}).Call(page); err != nil {
 		return fmt.Errorf("user-agent override: %w", err)

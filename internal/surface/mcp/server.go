@@ -23,6 +23,7 @@ import (
 	"github.com/dev-toolings/ghostchrome/internal/core/policy"
 	"github.com/dev-toolings/ghostchrome/internal/runtime"
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
 )
@@ -102,10 +103,13 @@ type Server struct {
 	lastRecovery   string    // last target/browser recovery reason for diagnostics
 	lastRecoveryAt time.Time
 	recoveryCount  uint64
-	closed         bool           // terminal state set only by Server.Close
-	done           chan struct{}  // stops background reapers after terminal close
-	closeDone      chan struct{}  // closes after terminal teardown and prewarm drain
-	prewarmWG      sync.WaitGroup // drains any prewarm admitted before terminal close
+	// stealthTarget is the last target that received the stealth scripts here.
+	// They stay installed, so returning to it must not stack a second copy.
+	stealthTarget proto.TargetTargetID
+	closed        bool           // terminal state set only by Server.Close
+	done          chan struct{}  // stops background reapers after terminal close
+	closeDone     chan struct{}  // closes after terminal teardown and prewarm drain
+	prewarmWG     sync.WaitGroup // drains any prewarm admitted before terminal close
 }
 
 // New returns a Server that lazy-initializes the browser on the first tool
@@ -499,8 +503,9 @@ func (s *Server) recoverPageLocked(b *engine.Browser, previous *rod.Page) (*rod.
 func (s *Server) bindPageLocked(b *engine.Browser, page *rod.Page) {
 	s.page = page
 	s.opsSession().SetRefs(b.Snapshot(page))
-	if s.opts.Stealth {
+	if s.opts.Stealth && page.TargetID != s.stealthTarget {
 		_ = engine.ApplyStealth(page)
+		s.stealthTarget = page.TargetID
 	}
 	if s.dialogPolicy == nil {
 		s.dialogPolicy = &engine.DialogAutoPolicy{Accept: true}
@@ -575,6 +580,7 @@ func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 	}
 	if s.opts.Stealth {
 		_ = engine.ApplyStealth(page)
+		s.stealthTarget = page.TargetID
 	}
 
 	// Anti-bot script blocker. Default-on when Stealth is set, opt-out via
@@ -696,10 +702,11 @@ func (s *Server) joinProfileLocked(dir string, bopts engine.BrowserOpts, wait ti
 	}
 	bopts.UserDataDir = ""
 	bopts.ConnectURL = ws
-	// A tab of its own, with the default profile a launched Chrome would get:
-	// the browser belongs to ghostchrome, not to the user.
+	// A tab of its own, with the page profile a launched Chrome would get: the
+	// browser belongs to ghostchrome, not to the user. A visible one gets none.
 	bopts.AttachFresh = true
-	bopts.ApplyProfile = true
+	bopts.ApplyProfile = s.opts.Headless || s.opts.Invisible
+	bopts.VisibleOwner = !bopts.ApplyProfile
 	b, err := engine.NewBrowserWith(bopts)
 	if err != nil {
 		release()

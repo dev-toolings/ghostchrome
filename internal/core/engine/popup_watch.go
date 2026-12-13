@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync"
 	"time"
@@ -11,6 +12,11 @@ import (
 )
 
 const popupWatchCap = 32
+
+// openerHistoryCap bounds the opener links kept for popups that closed. It is
+// larger than popupWatchCap because every target=_blank link adds one while a
+// sign-in popup may still be open.
+const openerHistoryCap = 256
 
 type popupEvt struct {
 	seq    uint64
@@ -23,6 +29,7 @@ type popupWatch struct {
 	mu        sync.Mutex
 	seq       uint64
 	events    []popupEvt
+	opened    []popupEvt // same events, kept after adoption to find the way back
 	downloads uint64
 	stop      context.CancelFunc
 }
@@ -123,6 +130,10 @@ func (w *popupWatch) push(opener, target proto.TargetTargetID) {
 	if len(w.events) > popupWatchCap {
 		w.events = append([]popupEvt(nil), w.events[len(w.events)-popupWatchCap:]...)
 	}
+	w.opened = append(w.opened, popupEvt{seq: w.seq, opener: opener, target: target})
+	if len(w.opened) > openerHistoryCap {
+		w.opened = append([]popupEvt(nil), w.opened[len(w.opened)-openerHistoryCap:]...)
+	}
 }
 
 func (w *popupWatch) mark() uint64 {
@@ -166,6 +177,140 @@ func (w *popupWatch) downloadMark() uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.downloads
+}
+
+// openerOf returns the target that opened target, or "" when it is not a popup.
+func (w *popupWatch) openerOf(target proto.TargetTargetID) proto.TargetTargetID {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := len(w.opened) - 1; i >= 0; i-- {
+		if w.opened[i].target == target {
+			return w.opened[i].opener
+		}
+	}
+	return ""
+}
+
+// unadopted returns the popups opener created that no click has taken.
+func (w *popupWatch) unadopted(opener proto.TargetTargetID) map[proto.TargetTargetID]bool {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out map[proto.TargetTargetID]bool
+	for _, e := range w.events {
+		if e.opener != opener {
+			continue
+		}
+		if out == nil {
+			out = make(map[proto.TargetTargetID]bool)
+		}
+		out[e.target] = true
+	}
+	return out
+}
+
+// IsPopupOf reports whether opener opened popup.
+func IsPopupOf(popup, opener *rod.Page) bool {
+	if popup == nil || opener == nil {
+		return false
+	}
+	return watcherFor(opener.Browser()).openerOf(popup.TargetID) == opener.TargetID
+}
+
+// PendingPopups lists the open popups of page that no click adopted, for
+// example one that a script opened after an asynchronous request. It costs no
+// CDP call unless such a popup was seen.
+func PendingPopups(page *rod.Page) ([]TabInfo, error) {
+	if page == nil {
+		return nil, nil
+	}
+	ids := watcherFor(page.Browser()).unadopted(page.TargetID)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	tabs, err := ListTabs(page.Browser().Context(page.GetContext()), "")
+	if err != nil {
+		return nil, err
+	}
+	var out []TabInfo
+	for _, tab := range tabs {
+		if ids[proto.TargetTargetID(tab.TargetID)] {
+			out = append(out, tab)
+		}
+	}
+	return out, nil
+}
+
+// openerCloseGrace covers the delay between the detach event that fails an
+// operation and the target leaving Target.getTargets.
+const openerCloseGrace = 500 * time.Millisecond
+
+// targetsOnceClosed returns the open page targets once the popup id is gone.
+// ok is false when id is not a popup, is still open, or cannot be checked.
+func targetsOnceClosed(browser *rod.Browser, id proto.TargetTargetID) (live map[proto.TargetTargetID]bool, ok bool) {
+	if watcherFor(browser).openerOf(id) == "" {
+		return nil, false
+	}
+	deadline := time.Now().Add(openerCloseGrace)
+	for {
+		tabs, err := ListTabs(browser, "")
+		if err != nil {
+			return nil, false
+		}
+		live = make(map[proto.TargetTargetID]bool, len(tabs))
+		for _, tab := range tabs {
+			live[proto.TargetTargetID(tab.TargetID)] = true
+		}
+		if !live[id] {
+			return live, true
+		}
+		if !time.Now().Before(deadline) {
+			return nil, false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// closedByKey reports whether err only says that the popup closed itself on
+// keydown, which leaves the matching keyup without a target. The key was
+// delivered, so the press succeeded.
+func closedByKey(page *rod.Page, err error) bool {
+	if !errors.Is(err, context.Canceled) {
+		return false
+	}
+	_, closed := targetsOnceClosed(page.Browser(), page.TargetID)
+	return closed
+}
+
+// OpenerOfClosed returns the nearest open page that led to closed, following
+// popups opened by popups. An OAuth popup closes itself once the user has
+// agreed, and the result is delivered to its opener. It returns nil while
+// closed is still open, when it was not a popup, or when no opener is left.
+func (b *Browser) OpenerOfClosed(closed *rod.Page) *rod.Page {
+	if b == nil || b.browser == nil || closed == nil {
+		return nil
+	}
+	live, ok := targetsOnceClosed(b.browser, closed.TargetID)
+	if !ok {
+		return nil
+	}
+	w := watcherFor(b.browser)
+	for id := w.openerOf(closed.TargetID); id != ""; id = w.openerOf(id) {
+		if !live[id] {
+			continue
+		}
+		page, err := b.browser.PageFromTarget(id)
+		if err != nil {
+			return nil
+		}
+		return page
+	}
+	return nil
 }
 
 // StopPopupWatch cancels the Target.targetCreated subscriber for browser.

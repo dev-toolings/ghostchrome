@@ -9,6 +9,16 @@ input, and ref recovery in same-process, cross-site OOPIF and nested frames.
 It needs Chrome and uses production launcher flags, because Rod's default test
 launcher disables site isolation. `go test -short ./...` skips this browser test.
 
+For changes to the page identity of a visible Chrome, run
+`GHOSTCHROME_TEST_HEADED=1 go test -count=1 -run TestVisibleChrome ./internal/core/engine`.
+It opens a window and compares the page, a popup and a second session.
+
+For popup and OAuth changes, run
+`go test -race -count=1 -run 'TestOAuthPopup|TestClosedPlainTab' ./internal/surface/mcp`
+and `go test -race -count=1 -run TestSessionReturnsToPopupOpener ./internal/runtime`.
+They use Chrome and a local fake identity provider on another site, including
+a login button inside a cross-site frame.
+
 ## Core Commands
 
 | Command | What it proves |

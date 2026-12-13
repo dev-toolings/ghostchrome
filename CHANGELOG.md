@@ -5,7 +5,25 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- A visible Chrome launched by ghostchrome keeps its own user agent, Client
+  Hints, language, screen and window size. The fixed profile (Chrome 135,
+  1440x900, DNT), and Rod's default device on popups (Chrome 114, English),
+  contradicted the real browser. Headless keeps it, and
+  `emulate` still sets a viewport on request.
+- The installer no longer turns stealth on for MCP. Existing client entries are
+  not modified: remove `GHOSTCHROME_STEALTH` from them to get the new default.
+
 ### Fixed
+- `Accept-Language` no longer carries duplicated weights (`fr;q=0.9;q=0.9`),
+  and `navigator.languages` no longer contains them.
+- Sign-in popups (OAuth, Google Identity Services): when the popup closes
+  itself after consent, MCP and the JSONL agent return to the page that opened
+  it. MCP used to continue on a new blank tab, and JSONL kept the closed page.
+- A click or Enter that closes its own popup is no longer reported as a failed
+  action.
+- MCP says when an action moved to a popup or back to its opener, and a
+  snapshot reports a popup that opened after the click had returned.
 - Installer: upgrading over an existing installation failed with `existing
   unmanaged skill` as soon as a release changed the skill, after the binary had
   already been replaced. A skill that is still the one the previous install

@@ -573,7 +573,7 @@ func applyStealthWithProfile(page *rod.Page, profile stealthProfile) error {
 	// string, navigator.platform, and Client Hints all agree with each other.
 	err = proto.NetworkSetUserAgentOverride{
 		UserAgent:      profile.userAgent,
-		AcceptLanguage: profile.acceptLanguage,
+		AcceptLanguage: languageList(profile.acceptLanguage),
 		Platform:       profile.os.navPlatform,
 		UserAgentMetadata: &proto.EmulationUserAgentMetadata{
 			Brands: []*proto.EmulationUserAgentBrandVersion{
