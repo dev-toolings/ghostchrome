@@ -331,9 +331,11 @@ install_skill_for_client() {
 }
 
 write_manifest() {
+  local clients_json=""
   manifest_tmp=$(mktemp "${INSTALL_ROOT}/.install.json.XXXXXX")
   managed="    \"${TARGET}\""
   for client in ${CLIENTS//,/ }; do
+    clients_json="${clients_json}${clients_json:+,}\"${client}\""
     case "$client" in
       claude) skill_root="$HOME/.claude/skills/ghostchrome" ;;
       codex)  skill_root="$HOME/.codex/skills/ghostchrome" ;;
@@ -360,7 +362,7 @@ write_manifest() {
   "version": "${VERSION}",
   "install_root": "${INSTALL_ROOT}",
   "binary": "${TARGET}",
-  "clients": ["${CLIENTS//,/\",\"}"],
+  "clients": [${clients_json}],
   "skill_sha256": "${SKILL_HASH}",
   "managed_files": [
 ${managed}
