@@ -96,8 +96,11 @@ clients. Replace the placeholder with the absolute path emitted by
 ```toml
 [mcp_servers.ghostchrome]
 command = "/home/user/.ghostchrome/bin/ghostchrome-mcp"
-args = ["--stealth"]
+args = []
 ```
+
+Setup leaves stealth off: a visible Chrome keeps its real identity, which
+sign-ins need. Add `--stealth` by hand only for a flow that requires it.
 
 Claude Code and other clients may store the same command in a JSON or their own
 configuration format. Let setup render those formats and preserve unmanaged

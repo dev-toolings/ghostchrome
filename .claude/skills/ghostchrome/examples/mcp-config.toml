@@ -4,4 +4,4 @@
 
 [mcp_servers.ghostchrome]
 command = "/home/user/.ghostchrome/bin/ghostchrome-mcp"
-args = ["--stealth"]
+args = []

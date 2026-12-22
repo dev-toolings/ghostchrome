@@ -135,6 +135,18 @@ func TestSetupMCPWritesAllClientRegistrationsAndSwitches(t *testing.T) {
 			t.Fatalf("%s MCP registration: %+v, err=%v", client, state, err)
 		}
 	}
+	// Stealth replaces parts of a visible Chrome's identity with fixed values,
+	// and sites refuse sign-ins over the contradiction: setup must not turn it
+	// on, by flag or by environment.
+	for _, client := range clients {
+		config, err := os.ReadFile(configPathForClient(paths, client))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.ToLower(string(config)), "stealth") {
+			t.Fatalf("%s MCP registration enables stealth:\n%s", client, config)
+		}
+	}
 	if _, err := Install(setupModeCLI, clients, false); err == nil || !strings.Contains(err.Error(), "already installed in mcp mode") {
 		t.Fatalf("expected switch refusal without explicit force, got %v", err)
 	}
