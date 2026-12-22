@@ -5,6 +5,8 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-22
+
 ### Changed
 - A visible Chrome launched by ghostchrome keeps its own user agent, Client
   Hints, language, screen and window size. The fixed profile (Chrome 135,
