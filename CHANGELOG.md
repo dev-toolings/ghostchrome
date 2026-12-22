@@ -11,8 +11,10 @@ All notable changes to ghostchrome are documented here. The format is based on
   1440x900, DNT), and Rod's default device on popups (Chrome 114, English),
   contradicted the real browser. Headless keeps it, and
   `emulate` still sets a viewport on request.
-- The installer no longer turns stealth on for MCP. Existing client entries are
-  not modified: remove `GHOSTCHROME_STEALTH` from them to get the new default.
+- The installer and `ghostchrome setup` no longer turn stealth on for MCP. The
+  shell installer does not modify an existing client entry: remove
+  `GHOSTCHROME_STEALTH` from it to get the new default. `ghostchrome setup`
+  rewrites the entry it manages, without `--stealth`.
 
 ### Fixed
 - `Accept-Language` no longer carries duplicated weights (`fr;q=0.9;q=0.9`),

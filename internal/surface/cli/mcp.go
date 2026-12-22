@@ -53,10 +53,10 @@ session.
 Wire-up (one-time):
 
   # Claude Code
-  claude mcp add ghostchrome -- ghostchrome mcp --stealth
+  claude mcp add ghostchrome -- ghostchrome mcp
 
   # Codex
-  codex mcp add ghostchrome -- ghostchrome mcp --stealth
+  codex mcp add ghostchrome -- ghostchrome mcp
 
 The server speaks MCP 2025-11-25 and exposes 16 tools:
 

@@ -604,7 +604,7 @@ func setupMCPJSON(path, command string, force, remove bool) (mcpConfigState, err
 		servers[setupSkillName] = map[string]any{
 			"type":    "stdio",
 			"command": command,
-			"args":    []string{"--stealth"},
+			"args":    []string{},
 			"env":     map[string]string{},
 		}
 	}
@@ -657,7 +657,7 @@ func tomlMCPState(path string) (mcpConfigState, error) {
 }
 
 func tomlMCPBlock(command string) string {
-	return "[mcp_servers." + setupSkillName + "]\ncommand = " + strconv.Quote(command) + "\nargs = [\"--stealth\"]\nenabled = true\n"
+	return "[mcp_servers." + setupSkillName + "]\ncommand = " + strconv.Quote(command) + "\nargs = []\nenabled = true\n"
 }
 
 func setupMCPTOML(path, command string, force, remove bool) (mcpConfigState, error) {
