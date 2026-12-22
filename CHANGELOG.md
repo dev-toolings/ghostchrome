@@ -28,6 +28,10 @@ All notable changes to ghostchrome are documented here. The format is based on
   unmanaged skill` as soon as a release changed the skill, after the binary had
   already been replaced. A skill that is still the one the previous install
   recorded is now replaced, and every refusal happens before the first change.
+- Installer: under bash 3.2, the system bash of macOS, the manifest listed the
+  selected clients as one name (`claude","codex`), so `setup status` reported
+  no skill and no MCP registration. The list is now built the same way under
+  every bash version.
 
 ## [0.9.0] - 2026-12-10
 
