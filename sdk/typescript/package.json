@@ -35,7 +35,7 @@
     "prepublishOnly": "bun run build"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "@types/bun": "latest"
   },
   "peerDependencies": {},
