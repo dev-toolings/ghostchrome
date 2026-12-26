@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -101,22 +102,84 @@ func RegisterProfileTenant(profileDir string) (release func(), err error) {
 	// The sequence keeps two servers of one process apart.
 	name := fmt.Sprintf("%d-%d", os.Getpid(), profileTenantSeq.Add(1))
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+	if err := lockContinuousLog(filepath.Join(dir, "leases"), func() error {
+		return os.WriteFile(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+	}); err != nil {
 		return nil, err
 	}
 	return func() { _ = os.Remove(path) }, nil
 }
 
+// A transient handoff belongs to exactly one Chrome lifetime. Never store
+// the endpoint itself or let a stale file authorize closing a new browser.
+func profileHandoffName(endpoint string) string {
+	return fmt.Sprintf("handoff-%x", sha256.Sum256([]byte(filepath.Base(endpoint))))
+}
+
+func (b *Browser) leaveProfile(profileDir string, release func()) {
+	dir := filepath.Join(profileDir, profileTenantsDir)
+	marker := filepath.Join(dir, b.profileHandoff)
+	owner := b.ownership == OwnershipEphemeral
+	err := os.MkdirAll(dir, 0o700)
+	if err == nil {
+		err = lockContinuousLog(filepath.Join(dir, "leases"), func() error {
+			if release != nil {
+				release()
+			}
+			if _, err := os.Stat(marker); !owner && err != nil {
+				// A guest cannot take ownership of an arbitrary Chrome.
+				b.closeCreatedTabs()
+				return nil
+			}
+			if ProfileTenants(profileDir) != 0 {
+				if owner {
+					if err := os.WriteFile(marker, nil, 0o600); err != nil {
+						return err
+					}
+				}
+				b.closeCreatedTabs()
+				return nil
+			}
+			_ = os.Remove(marker)
+			if safe, err := b.canReleaseTabs(false); err != nil || !safe {
+				b.closeCreatedTabs()
+				return nil
+			}
+			// A final guest can still have persisted refs in the session.
+			for id := range b.createdTabs {
+				_ = b.deleteSnapshot(id)
+			}
+			probe := b.browser.Timeout(5 * time.Second)
+			defer probe.CancelTimeout()
+			return probe.Close()
+		})
+	}
+	if err != nil {
+		// Unknown ownership or an unreachable Chrome: never force termination.
+		b.closeCreatedTabs()
+	}
+}
+
 // ProfileTenants counts the live leases on profileDir and removes those whose
-// process is gone. A profile nobody ever shared counts zero.
+// process is gone. A profile nobody ever shared counts zero. An unreadable
+// lease directory returns -1 so only a confirmed zero permits shutdown.
 func ProfileTenants(profileDir string) int {
 	if profileDir == "" {
 		return 0
 	}
 	dir := filepath.Join(profileDir, profileTenantsDir)
+	// On Windows a directory read on a regular file can look like a
+	// missing path. Only an absent lease directory means nobody joined.
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil || !info.IsDir() {
+		return -1
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0
+		return -1
 	}
 	alive := map[int]bool{}
 	count := 0

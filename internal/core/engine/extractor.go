@@ -199,6 +199,7 @@ func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, tim
 	p := page
 	if timeout > 0 {
 		p = page.Timeout(timeout)
+		defer p.CancelTimeout()
 	}
 
 	// Get the full accessibility tree via CDP.

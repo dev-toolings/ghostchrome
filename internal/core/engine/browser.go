@@ -338,8 +338,10 @@ type Browser struct {
 	browser           *rod.Browser
 	page              *rod.Page
 	timeout           time.Duration
-	connected         bool // true if connected to external Chrome (don't close it)
-	attachFresh       bool // true when ConnectURL points at a foreign Chrome we must not disturb
+	connected         bool                          // true if connected to external Chrome (don't close it)
+	attachFresh       bool                          // true when ConnectURL points at a foreign Chrome we must not disturb
+	createdTabs       map[proto.TargetTargetID]bool // session-local ownership, independent of the selected tab
+	profileHandoff    string
 	ownTab            bool // foreign Chrome: work in a ghostchrome-created tab kept across invocations
 	ownership         Ownership
 	connectURL        string
@@ -354,6 +356,7 @@ type Browser struct {
 	// providerCleanup releases provider-owned Chrome resources (set only
 	// when the browser was provisioned via BrowserOpts.ProviderFunc).
 	providerCleanup func()
+	disconnect      func() // release our CDP transport without terminating Chrome
 	ownedLauncher   *launcher.Launcher
 	closeOnce       sync.Once
 
@@ -384,6 +387,9 @@ type BrowserOpts struct {
 	// freshly created background target so the user's foreground tab is
 	// left untouched. Ignored in auto-launch mode.
 	AttachFresh bool
+
+	// SharedProfile identifies the MCP launcher whose Chrome may have guests.
+	SharedProfile bool
 
 	// OwnTab is set by one-shot CLI commands against a foreign Chrome (an
 	// explicit --connect or an `attach`ed session). Instead of driving one of
@@ -444,11 +450,13 @@ func NewBrowser(connectURL string, headless bool, timeoutSec int) (*Browser, err
 // when opts.ConnectURL is empty).
 func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 	connectURL := opts.ConnectURL
+	endpoint := connectURL
 	timeout := time.Duration(opts.TimeoutSec) * time.Second
 
 	var b *rod.Browser
 	var state *sessionState
 	var providerCleanup func()
+	var disconnect func()
 	var ownedLauncher *launcher.Launcher
 	var statePath string
 	if connectURL != "" {
@@ -461,13 +469,14 @@ func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err = connectRodBrowser(connectURL, timeout, opts.CDPTimeoutMS, opts.CDPHeaders)
+		b, disconnect, err = connectRodBrowser(connectURL, timeout, opts.CDPTimeoutMS, opts.CDPHeaders)
 		if err != nil {
 			return nil, err
 		}
 		if opts.ContextName != "" {
 			b, err = AcquireContext(b, opts.ContextName)
 			if err != nil {
+				disconnect()
 				return nil, fmt.Errorf("context %q: %w", opts.ContextName, err)
 			}
 		}
@@ -483,7 +492,7 @@ func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 			return nil, fmt.Errorf("provider: %w", err)
 		}
 		providerCleanup = cleanup
-		b, err = connectRodBrowser(u, timeout, opts.CDPTimeoutMS, opts.CDPHeaders)
+		b, disconnect, err = connectRodBrowser(u, timeout, opts.CDPTimeoutMS, opts.CDPHeaders)
 		if err != nil {
 			if cleanup != nil {
 				cleanup()
@@ -502,13 +511,19 @@ func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 			Extensions:     opts.Extensions,
 			SystemChrome:   opts.SystemChrome,
 		})
+		// A shareable Chrome must survive the exit of its first MCP process
+		// while a second one is using it. Other launchers keep Rod's watchdog.
+		if opts.SharedProfile && opts.UserDataDir != "" {
+			l.Leakless(false)
+		}
 		ownsUserDataDir := LauncherOwnsRodTempProfile(l, opts.UserDataDir, opts.LaunchArgs)
 		u, err := l.Launch()
 		if err != nil {
 			CleanupFailedLauncher(l, ownsUserDataDir)
 			return nil, err
 		}
-		b, err = connectLaunchedRodBrowser(u, timeout, opts.CDPTimeoutMS, opts.CDPHeaders)
+		endpoint = u
+		b, disconnect, err = connectLaunchedRodBrowser(u, timeout, opts.CDPTimeoutMS, opts.CDPHeaders)
 		if err != nil {
 			if ownsUserDataDir {
 				CleanupLauncher(l, true)
@@ -551,7 +566,14 @@ func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 		continuousLogPath: continuousLogPath,
 
 		providerCleanup: providerCleanup,
+		disconnect:      disconnect,
 		ownedLauncher:   ownedLauncher,
+	}
+	if out.attachFresh || opts.SharedProfile {
+		out.createdTabs = make(map[proto.TargetTargetID]bool)
+	}
+	if opts.SharedProfile {
+		out.profileHandoff = profileHandoffName(endpoint)
 	}
 	_ = watcherFor(out.browser)
 	return out, nil
@@ -655,7 +677,7 @@ func CleanupFailedLauncher(l *launcher.Launcher, removeProfile bool) {
 	_ = os.RemoveAll(l.Get(flags.UserDataDir))
 }
 
-func connectRodBrowser(connectURL string, timeout time.Duration, cdpTimeoutMS int, headers map[string]string) (*rod.Browser, error) {
+func connectRodBrowser(connectURL string, timeout time.Duration, cdpTimeoutMS int, headers map[string]string) (*rod.Browser, func(), error) {
 	// http(s)://host:port and bare ws(s)://host:port are not websocket
 	// endpoints: resolve them to the browser webSocketDebuggerUrl first.
 	if needsCDPResolve(connectURL) {
@@ -668,30 +690,12 @@ func connectRodBrowser(connectURL string, timeout time.Duration, cdpTimeoutMS in
 		}
 		resolved, err := ResolveCDPEndpointWithHeaders(connectURL, resolveTimeout, headers)
 		if err != nil {
-			return nil, fmt.Errorf("resolve cdp endpoint: %w", err)
+			return nil, nil, fmt.Errorf("resolve cdp endpoint: %w", err)
 		}
 		connectURL = resolved
 	}
-	if len(headers) == 0 && cdpTimeoutMS <= 0 {
-		// Do not wrap Connect in Browser.Timeout: initEvents binds to that
-		// context, and CancelTimeout kills the CDP event fan-out. Popup
-		// adoption and EventHub then never see Target.targetCreated.
-		ctx := context.Background()
-		var cancel context.CancelFunc
-		if timeout > 0 {
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
-		client, err := cdp.StartWithURL(ctx, connectURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		b := rod.New().Client(client)
-		if err := b.Connect(); err != nil {
-			return nil, err
-		}
-		return b, nil
-	}
+	// Bound the dial only. Rod binds its event loop to the browser's
+	// context, which must live until the session releases its socket.
 	ctx := context.Background()
 	connectTimeout := timeout
 	if cdpTimeoutMS > 0 {
@@ -702,15 +706,20 @@ func connectRodBrowser(connectURL string, timeout time.Duration, cdpTimeoutMS in
 		ctx, cancel = context.WithTimeout(ctx, connectTimeout)
 		defer cancel()
 	}
-	client, err := cdp.StartWithURL(ctx, connectURL, cdpHeader(headers))
-	if err != nil {
-		return nil, err
+	ws := &cdp.WebSocket{}
+	if err := ws.Connect(ctx, connectURL, cdpHeader(headers)); err != nil {
+		return nil, nil, err
 	}
-	b := rod.New().Client(client)
+	b, cancel := rod.New().Client(cdp.New().Start(ws)).WithCancel()
+	disconnect := func() {
+		cancel()
+		_ = ws.Close()
+	}
 	if err := b.Connect(); err != nil {
-		return nil, err
+		disconnect()
+		return nil, nil, err
 	}
-	return b, nil
+	return b, disconnect, nil
 }
 
 func cdpHeader(headers map[string]string) http.Header {
@@ -877,6 +886,7 @@ func (b *Browser) Page() (page *rod.Page, err error) {
 		return nil, err
 	}
 	b.page = p
+	b.TrackCreatedTab(p)
 	_ = b.setCurrentTargetID(p.TargetID)
 	b.maybeApplyProfile(p)
 	return p, nil
@@ -900,6 +910,14 @@ func (b *Browser) ReacquirePage(previous *rod.Page) (*rod.Page, error) {
 		if b.page == previous || (b.page != nil && b.page.TargetID == previous.TargetID) {
 			b.page = nil
 		}
+		// Target destruction and Rod's context cancellation arrive separately.
+		// Only abandon ownership after checking the actual live target set.
+		if b.createdTabs[previous.TargetID] {
+			if live, err := livePageTargets(b.browser); err == nil && !live[previous.TargetID] {
+				delete(b.createdTabs, previous.TargetID)
+				forgetPageEventState(previous)
+			}
+		}
 		// A target replacement invalidates all backend-node refs, even when the
 		// replacement happens to be assigned the same logical tab index.
 		if err := b.deleteSnapshot(previous.TargetID); err != nil {
@@ -916,14 +934,14 @@ func (b *Browser) ReacquirePage(previous *rod.Page) (*rod.Page, error) {
 }
 
 func pageAtIndex(browser *rod.Browser, index int) (*rod.Page, error) {
-	pages, err := browser.Pages()
+	pages, err := ListTabs(browser, "")
 	if err != nil {
 		return nil, err
 	}
 	if index < 0 || index >= len(pages) {
 		return nil, fmt.Errorf("tab index %d out of range (0-%d)", index, len(pages)-1)
 	}
-	return pages[index], nil
+	return browser.PageFromTarget(proto.TargetTargetID(pages[index].TargetID))
 }
 
 func nonBlankPages(pages rod.Pages) rod.Pages {
@@ -990,7 +1008,9 @@ func (b *Browser) Alive(d time.Duration) bool {
 	if b == nil || b.browser == nil {
 		return false
 	}
-	_, err := b.browser.Timeout(d).Version()
+	probe := b.browser.Timeout(d)
+	defer probe.CancelTimeout()
+	_, err := probe.Version()
 	return err == nil
 }
 
@@ -1039,7 +1059,10 @@ func (b *Browser) SaveSnapshot(page *rod.Page, result *ExtractionResult) error {
 	}
 	b.state.Snapshots[snapshot.TargetID] = *snapshot
 	b.state.CurrentTargetID = snapshot.TargetID
-	b.page = page
+	// MCP snapshots use a request clone. Keep the durable handle for this tab.
+	if b.page == nil || b.page.TargetID != page.TargetID {
+		b.page = page
+	}
 	return saveSessionState(b.statePath, b.state)
 }
 
@@ -1136,6 +1159,10 @@ func (b *Browser) deleteSnapshot(targetID proto.TargetTargetID) error {
 
 // DeleteSnapshot removes stored ref state for a closed page target.
 func (b *Browser) DeleteSnapshot(targetID proto.TargetTargetID) error {
+	delete(b.createdTabs, targetID)
+	if b.page != nil && b.page.TargetID == targetID {
+		b.page = nil
+	}
 	return b.deleteSnapshot(targetID)
 }
 
@@ -1386,22 +1413,31 @@ func (b *Browser) drainBackgroundObserver() {
 }
 
 func (b *Browser) Close() {
+	b.CloseProfile("", nil)
+}
+
+// CloseProfile serializes the final guest release with the owner's decision
+// to quit or leave the shared browser running.
+func (b *Browser) CloseProfile(dir string, release func()) {
 	b.closeOnce.Do(func() {
 		b.drainBackgroundObserver()
 		if b.browser != nil {
 			stopBrowserEventHubs(b.browser)
 			forgetBrowserEventState(b.browser)
 			StopPopupWatch(b.browser)
-			switch b.ownership {
-			case OwnershipAttached, OwnershipManaged:
-				if b.attachFresh && b.page != nil {
-					_ = b.page.Close()
-				}
-			case OwnershipProvider:
+			switch {
+			case dir != "" && b.profileHandoff != "":
+				b.leaveProfile(dir, release)
+			case b.ownership == OwnershipAttached || b.ownership == OwnershipManaged:
+				b.closeCreatedTabs()
+			case b.ownership == OwnershipProvider:
 				// Provider callback owns process teardown.
 			default:
 				_ = b.browser.Close()
 			}
+		}
+		if b.disconnect != nil {
+			b.disconnect()
 		}
 		if b.ownedLauncher != nil {
 			CleanupLauncher(b.ownedLauncher, true)

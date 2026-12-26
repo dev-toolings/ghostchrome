@@ -43,19 +43,108 @@ func IsBlankTabURL(tabURL string) bool {
 // without attaching to any tab. An error means the answer is unknown: callers
 // must then leave the browser alone.
 func (b *Browser) OnlyBlankTabs() (bool, error) {
+	return b.canReleaseTabs(true)
+}
+
+// A shared browser may contain another user's blank tab or an independent
+// browser context. Either one rules out automatic cleanup of the browser.
+func (b *Browser) canReleaseTabs(requireBlank bool) (bool, error) {
 	if b == nil || b.browser == nil {
 		return false, errors.New("no browser")
 	}
-	list, err := proto.TargetGetTargets{}.Call(b.browser.Timeout(2 * time.Second))
+	probe := b.browser.Timeout(2 * time.Second)
+	defer probe.CancelTimeout()
+	if b.createdTabs != nil {
+		contexts, err := (proto.TargetGetBrowserContexts{}).Call(probe)
+		if err != nil || len(contexts.BrowserContextIDs) != 0 {
+			return false, err
+		}
+	}
+	list, err := proto.TargetGetTargets{}.Call(probe)
 	if err != nil {
 		return false, err
 	}
 	for _, target := range list.TargetInfos {
-		if target.Type == proto.TargetTargetInfoTypePage && !IsBlankTabURL(target.URL) {
+		if target.Type != proto.TargetTargetInfoTypePage {
+			continue
+		}
+		if requireBlank && !IsBlankTabURL(target.URL) || b.createdTabs != nil && !b.createdTabs[target.TargetID] {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// TrackCreatedTab records only tabs opened by this session. Switching to
+// another client's tab never transfers ownership.
+func (b *Browser) TrackCreatedTab(page *rod.Page) {
+	if b.createdTabs != nil && page != nil {
+		b.createdTabs[page.TargetID] = true
+	}
+}
+
+// PruneClosedTabs drops cached refs and ownership for background tabs that
+// disappeared outside MCP. Only a confirmed absence can release ownership.
+func (b *Browser) PruneClosedTabs() {
+	if len(b.createdTabs) == 0 {
+		return
+	}
+	w := watcherFor(b.browser)
+	if w == nil || !w.destroyed.Swap(false) {
+		return
+	}
+	live, err := livePageTargets(b.browser)
+	if err != nil {
+		w.destroyed.Store(true)
+		return
+	}
+	for id := range b.createdTabs {
+		if !live[id] {
+			_ = b.DeleteSnapshot(id)
+		}
+	}
+}
+
+func livePageTargets(browser *rod.Browser) (map[proto.TargetTargetID]bool, error) {
+	tabs, err := ListTabs(browser, "")
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[proto.TargetTargetID]bool, len(tabs))
+	for _, tab := range tabs {
+		live[proto.TargetTargetID(tab.TargetID)] = true
+	}
+	return live, nil
+}
+
+// RemainingPage selects a replacement after a close without attaching to
+// unrelated targets or adopting the first tab of another client.
+func (b *Browser) RemainingPage() (*rod.Page, error) {
+	tabs, err := ListTabs(b.browser, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, tab := range tabs {
+		id := proto.TargetTargetID(tab.TargetID)
+		if b.createdTabs == nil || b.createdTabs[id] {
+			return b.browser.PageFromTarget(id)
+		}
+	}
+	return nil, nil
+}
+
+func (b *Browser) closeCreatedTabs() {
+	if len(b.createdTabs) == 0 {
+		return
+	}
+	// The last request's context may already be cancelled. Use our own
+	// connection and exact IDs, never a shifting index or the active tab.
+	rb := b.browser.Timeout(5 * time.Second)
+	defer rb.CancelTimeout()
+	for id := range b.createdTabs {
+		_, _ = (proto.TargetCloseTarget{TargetID: id}).Call(rb)
+		_ = b.DeleteSnapshot(id)
+	}
 }
 
 // DefaultPageIdleTimeout is how long an owned Chrome keeps idle pages loaded.
@@ -143,10 +232,11 @@ func CloseOwnedTabs(connectURL string, timeout time.Duration) (int, error) {
 	if len(state.OwnedTargetIDs) == 0 {
 		return 0, nil
 	}
-	rb, err := connectRodBrowser(connectURL, timeout, 0, nil)
+	rb, disconnect, err := connectRodBrowser(connectURL, timeout, 0, nil)
 	if err != nil {
 		return 0, err
 	}
+	defer disconnect()
 	closed := 0
 	for _, id := range state.OwnedTargetIDs {
 		if _, err := (proto.TargetCloseTarget{TargetID: proto.TargetTargetID(id)}).Call(rb); err == nil {
@@ -267,6 +357,11 @@ func (b *Browser) BlankPages(keep *rod.Page) error {
 	if b == nil || b.browser == nil {
 		return nil
 	}
+	if b.createdTabs != nil {
+		if safe, err := b.canReleaseTabs(false); err != nil || !safe {
+			return err
+		}
+	}
 	pages, err := b.browser.Pages()
 	if err != nil {
 		return err
@@ -281,12 +376,19 @@ func (b *Browser) BlankPages(keep *rod.Page) error {
 		if keep != nil && p.TargetID == keep.TargetID {
 			continue
 		}
-		_ = p.Close()
-		_ = b.deleteSnapshot(p.TargetID)
+		if b.createdTabs != nil && !b.createdTabs[p.TargetID] {
+			continue
+		}
+		if err := p.Close(); err == nil {
+			forgetPageEventState(p)
+			_ = b.DeleteSnapshot(p.TargetID)
+		}
 	}
-	if keep == nil {
+	if keep == nil || (b.createdTabs != nil && !b.createdTabs[keep.TargetID]) {
 		return nil
 	}
 	_ = b.deleteSnapshot(keep.TargetID)
-	return keep.Timeout(10 * time.Second).Navigate("about:blank")
+	target := keep.Timeout(10 * time.Second)
+	defer target.CancelTimeout()
+	return target.Navigate("about:blank")
 }

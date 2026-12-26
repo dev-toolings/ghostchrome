@@ -27,6 +27,10 @@ type EventHub struct {
 // and keeps a bounded Drain ring. The live channel is drained so
 // producers never block. Safe to call repeatedly for the same page.
 func StartEventHub(page *rod.Page) (*EventHub, error) {
+	return startEventHub(page, ObserverOpts{})
+}
+
+func startEventHub(page *rod.Page, opts ObserverOpts) (*EventHub, error) {
 	if page == nil {
 		return nil, nil
 	}
@@ -35,7 +39,7 @@ func StartEventHub(page *rod.Page) (*EventHub, error) {
 	if existing := hubForPageLocked(page); existing != nil {
 		return existing, nil
 	}
-	obs := NewObserver(page, ObserverOpts{BufferSize: 256, History: 1000})
+	obs := NewObserver(page, opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := obs.Start(ctx); err != nil {
 		cancel()

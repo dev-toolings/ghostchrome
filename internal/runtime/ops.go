@@ -177,6 +177,9 @@ func (s *Session) opRef(raw json.RawMessage, op string) (any, error) {
 	}
 	if op == "click" {
 		if popup := engine.AdoptClickPopup(page, popupMark, prev, a.Ref); popup != nil {
+			if engine.IsPopupOf(popup, page) {
+				b.TrackCreatedTab(popup)
+			}
 			_ = s.adoptPage(b, popup)
 			page = popup
 		}
@@ -637,12 +640,16 @@ func (s *Session) opTabs(raw json.RawMessage) (any, error) {
 		}
 		_ = b.DeleteSnapshot(closedID)
 		if s.page != nil && s.page.TargetID == closedID {
-			pages, perr := b.RodBrowser().Pages()
-			if perr == nil && len(pages) > 0 {
-				_ = s.adoptPage(b, pages[0])
-			} else {
-				s.page = nil
-				s.snapshot = nil
+			s.page, s.snapshot, s.observer = nil, nil, nil
+			s.rt.DetachEvents()
+			next, err := b.RemainingPage()
+			if err != nil {
+				return nil, err
+			}
+			if next != nil {
+				if err := s.adoptPage(b, next); err != nil {
+					return nil, err
+				}
 			}
 		}
 		return map[string]any{"action": "close", "index": *a.Index}, nil
@@ -651,6 +658,7 @@ func (s *Session) opTabs(raw json.RawMessage) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		b.TrackCreatedTab(newPage)
 		if err := s.adoptPage(b, newPage); err != nil {
 			return nil, err
 		}

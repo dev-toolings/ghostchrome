@@ -5,6 +5,19 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-26
+
+### Fixed
+- MCP snapshots now report network activity from the active tab without
+  retaining response bodies, headers or POST data. Explicit network capture
+  and the JSONL event stream keep their existing behavior.
+- Repeated navigation reuses a single dialog handler per CDP session. Closing
+  a target releases its listeners, cached CDP arguments and snapshot refs,
+  including when Chrome closes a background tab outside MCP.
+- An attached MCP server closes only the tabs it created when its session
+  ends. Other clients can keep using a shared Chrome after the original
+  launcher exits. The last client checks for other users before quitting it.
+
 ## [0.9.1] - 2026-12-22
 
 ### Changed

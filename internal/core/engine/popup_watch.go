@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -31,6 +32,7 @@ type popupWatch struct {
 	events    []popupEvt
 	opened    []popupEvt // same events, kept after adoption to find the way back
 	downloads uint64
+	destroyed atomic.Bool
 	stop      context.CancelFunc
 }
 
@@ -89,6 +91,16 @@ func (w *popupWatch) loop(ctx context.Context) {
 				return
 			}
 			switch msg.Method {
+			case (proto.TargetTargetDestroyed{}).ProtoEvent():
+				// Reconcile under the caller's session lock, never in the
+				// event goroutine. A burst of closes needs only one poll.
+				w.destroyed.Store(true)
+			case (proto.TargetDetachedFromTarget{}).ProtoEvent():
+				// Popups and frames can disappear without a tabs close call.
+				var e proto.TargetDetachedFromTarget
+				if msg.Load(&e) && e.SessionID != "" {
+					forgetSessionState(pageSessionKey{browser: w.browser, session: e.SessionID})
+				}
 			case (proto.TargetTargetCreated{}).ProtoEvent():
 				e := &proto.TargetTargetCreated{}
 				if !msg.Load(e) || e.TargetInfo == nil || e.TargetInfo.OpenerID == "" {
@@ -258,13 +270,9 @@ func targetsOnceClosed(browser *rod.Browser, id proto.TargetTargetID) (live map[
 	}
 	deadline := time.Now().Add(openerCloseGrace)
 	for {
-		tabs, err := ListTabs(browser, "")
+		live, err := livePageTargets(browser)
 		if err != nil {
 			return nil, false
-		}
-		live = make(map[proto.TargetTargetID]bool, len(tabs))
-		for _, tab := range tabs {
-			live[proto.TargetTargetID(tab.TargetID)] = true
 		}
 		if !live[id] {
 			return live, true
@@ -298,6 +306,10 @@ func (b *Browser) OpenerOfClosed(closed *rod.Page) *rod.Page {
 	live, ok := targetsOnceClosed(b.browser, closed.TargetID)
 	if !ok {
 		return nil
+	}
+	if b.createdTabs[closed.TargetID] {
+		_ = b.DeleteSnapshot(closed.TargetID)
+		forgetPageEventState(closed)
 	}
 	w := watcherFor(b.browser)
 	for id := w.openerOf(closed.TargetID); id != ""; id = w.openerOf(id) {

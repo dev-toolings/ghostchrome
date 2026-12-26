@@ -49,6 +49,9 @@ type Runtime struct {
 	Browser    *Browser
 	Ownership  Ownership
 	Generation uint64
+	// NetworkMetadataOnly skips payload collection on every page this
+	// runtime adopts. Set once before attaching the first event hub.
+	NetworkMetadataOnly bool
 
 	mu  sync.Mutex
 	hub *EventHub
@@ -92,7 +95,7 @@ func (r *Runtime) ensureHub(page *rod.Page) {
 		r.hub.Stop()
 		r.hub = nil
 	}
-	hub, err := StartEventHub(page)
+	hub, err := startEventHub(page, ObserverOpts{networkMetadataOnly: r.NetworkMetadataOnly})
 	if err != nil {
 		return
 	}
@@ -109,8 +112,8 @@ func (r *Runtime) EventHub() *EventHub {
 	return r.hub
 }
 
-// Close stops the event hub then applies Browser ownership rules.
-func (r *Runtime) Close() {
+// DetachEvents drops the current page and its observer without closing Chrome.
+func (r *Runtime) DetachEvents() {
 	if r == nil {
 		return
 	}
@@ -118,10 +121,13 @@ func (r *Runtime) Close() {
 	hub := r.hub
 	r.hub = nil
 	r.mu.Unlock()
-	if hub != nil {
-		hub.Stop()
-	}
-	if r.Browser != nil {
+	hub.Stop()
+}
+
+// Close stops the event hub then applies Browser ownership rules.
+func (r *Runtime) Close() {
+	r.DetachEvents()
+	if r != nil && r.Browser != nil {
 		r.Browser.Close()
 	}
 }

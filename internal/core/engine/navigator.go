@@ -71,6 +71,7 @@ func Navigate(page *rod.Page, rawURL string, waitStrategy string) (*PageInfo, er
 	target := page
 	if name != "" {
 		target = page.Timeout(navTimeout(page))
+		defer target.CancelTimeout()
 	}
 	wait := armLifecycleWait(target, name)
 
@@ -108,6 +109,7 @@ func HistoryStep(page *rod.Page, delta int, waitStrategy string) error {
 	target := page
 	if name != "" {
 		target = page.Timeout(navTimeout(page))
+		defer target.CancelTimeout()
 	}
 	wait := armLifecycleWait(target, name)
 	var err error
@@ -142,6 +144,7 @@ func ReloadPage(page *rod.Page, waitStrategy string) error {
 	target := page
 	if name != "" {
 		target = page.Timeout(navTimeout(page))
+		defer target.CancelTimeout()
 	}
 	wait := armLifecycleWait(target, name)
 	if err := target.Reload(); err != nil {

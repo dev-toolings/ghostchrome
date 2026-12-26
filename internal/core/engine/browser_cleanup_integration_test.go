@@ -81,8 +81,8 @@ func TestNewBrowserWithCleansOwnedProfileAfterPostLaunchCDPFailure(t *testing.T)
 	prefix := useIsolatedRodUserDataPrefix(t)
 	wantErr := errors.New("injected post-launch CDP failure")
 	originalConnect := connectLaunchedRodBrowser
-	connectLaunchedRodBrowser = func(string, time.Duration, int, map[string]string) (*rod.Browser, error) {
-		return nil, wantErr
+	connectLaunchedRodBrowser = func(string, time.Duration, int, map[string]string) (*rod.Browser, func(), error) {
+		return nil, nil, wantErr
 	}
 	t.Cleanup(func() {
 		connectLaunchedRodBrowser = originalConnect
@@ -101,6 +101,60 @@ func TestNewBrowserWithCleansOwnedProfileAfterPostLaunchCDPFailure(t *testing.T)
 	}
 }
 
+func TestSharedBrowserProtectsOtherUsers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	b, own := newIsolatedPage(t)
+	b.createdTabs = map[proto.TargetTargetID]bool{own.TargetID: true}
+	check := func(want bool) {
+		t.Helper()
+		if got, err := b.canReleaseTabs(false); err != nil || got != want {
+			t.Fatalf("release permitted = %v, want %v, err=%v", got, want, err)
+		}
+	}
+	check(true)
+	other, err := b.browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if blank, err := b.OnlyBlankTabs(); err != nil || blank {
+		t.Fatal("another client's blank tab must prevent automatic shutdown")
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	context, err := b.browser.Incognito()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer context.Close()
+	check(false)
+}
+
+func TestReacquireDropsClosedTargets(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	b, page := newIsolatedPage(t)
+	b.createdTabs = map[proto.TargetTargetID]bool{page.TargetID: true}
+	for range 10 {
+		if err := page.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		page, err = b.ReacquirePage(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b.createdTabs) != 1 || !b.createdTabs[page.TargetID] {
+			t.Fatalf("expected only the replacement target, tracking %d", len(b.createdTabs))
+		}
+	}
+}
+
 func TestBrowserCloseDoesNotOwnExternalConnectURLProfile(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires Chrome")
@@ -115,9 +169,7 @@ func TestBrowserCloseDoesNotOwnExternalConnectURLProfile(t *testing.T) {
 	}
 
 	b.Close()
-	if !b.Alive(time.Second) {
-		t.Fatal("external Chrome stopped after Browser.Close")
-	}
+	checkExternalBrowser(t, b)
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("external ConnectURL profile was not preserved: %v", err)
 	}
@@ -428,14 +480,25 @@ func runBrowserFunctionalCase(t *testing.T, prefix, mode string, action browserF
 		t.Fatalf("%s removed explicit profile marker: %v", mode, err)
 	}
 	if mode == "external_connect" {
-		if !b.Alive(time.Second) {
-			t.Fatal("external browser was closed")
-		}
+		checkExternalBrowser(t, b)
 		externalLauncher.Kill()
 	}
 	if mode == "provider" && providerCleanupCalls.Load() != 1 {
 		t.Fatalf("provider cleanup calls = %d, want 1", providerCleanupCalls.Load())
 	}
+}
+
+func checkExternalBrowser(t *testing.T, b *Browser) {
+	t.Helper()
+	if b.browser.GetContext().Err() == nil {
+		t.Fatal("local CDP session is still active after Close")
+	}
+	// Check the external process from an independent connection.
+	_, disconnect, err := connectRodBrowser(b.connectURL, time.Second, 0, nil)
+	if err != nil {
+		t.Fatal("external Chrome stopped after Browser.Close")
+	}
+	disconnect()
 }
 
 func launchExplicitProfileChrome(t *testing.T, profile string) (*launcher.Launcher, string) {

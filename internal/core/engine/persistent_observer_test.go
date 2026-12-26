@@ -25,8 +25,8 @@ func TestPersistentObserverFailedStartDoesNotCreateLog(t *testing.T) {
 	})
 
 	original := connectPersistentObserverBrowser
-	connectPersistentObserverBrowser = func(string, time.Duration, int, map[string]string) (*rod.Browser, error) {
-		return nil, fmt.Errorf("unavailable")
+	connectPersistentObserverBrowser = func(string, time.Duration, int, map[string]string) (*rod.Browser, func(), error) {
+		return nil, nil, fmt.Errorf("unavailable")
 	}
 	t.Cleanup(func() { connectPersistentObserverBrowser = original })
 

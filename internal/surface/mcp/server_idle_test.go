@@ -557,7 +557,7 @@ func TestReapIfIdleSharedProfile(t *testing.T) {
 
 // Two MCP servers on one persistent profile share one Chrome: the second works
 // in a tab of its own with the same cookies, neither takes the other's tab
-// away, and a guest takes the profile over when its owner goes away.
+// away, and the final guest quits the dedicated Chrome if its owner left.
 func TestPersistentProfileIsSharedBetweenServers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires Chrome")
@@ -640,25 +640,29 @@ func TestPersistentProfileIsSharedBetweenServers(t *testing.T) {
 	}
 
 	// Back to work: the guest joins the same Chrome again.
-	if _, _, err := ensure(guest); err != nil {
+	_, rejoined, err := ensure(guest)
+	if err != nil {
 		t.Fatalf("guest rejoin: %v", err)
 	}
 	if !guest.Diagnostics().ProfileGuest {
 		t.Fatal("guest rejoin: launched its own Chrome instead of joining")
 	}
 
-	// The owner goes away and takes Chrome with it: the guest's next call
-	// relaunches on the profile and owns it, logins included.
+	// Closing the owner must preserve the live guest's exact page.
 	owner.Close()
-	_, relaunched, err := ensure(guest)
+	_, continued, err := ensure(guest)
 	if err != nil {
 		t.Fatalf("guest after the owner left: %v", err)
 	}
-	if guest.Diagnostics().ProfileGuest || engine.ProfileTenants(dir) != 0 {
-		t.Fatalf("after the owner left: guest=%v leases=%d, want an owner and 0", guest.Diagnostics().ProfileGuest, engine.ProfileTenants(dir))
+	if continued.TargetID != rejoined.TargetID || engine.ProfileTenants(dir) != 1 {
+		t.Fatal("the guest lost its page or lease when the owner exited")
 	}
-	if _, err := relaunched.Timeout(5 * time.Second).Info(); err != nil {
-		t.Fatalf("relaunched page: %v", err)
+	guest.Close()
+	if engine.ProfileTenants(dir) != 0 {
+		t.Fatal("guest left a lease")
+	}
+	if err := engine.CheckProfileAvailable(dir); err != nil {
+		t.Fatal("the last guest left the dedicated browser running")
 	}
 }
 

@@ -1012,7 +1012,7 @@ func (s *Server) observerNetwork() []engine.NetworkEntry {
 		}
 		out = append(out, engine.NetworkEntry{
 			Method:   e.Method,
-			URL:      engine.ElideDataURL(e.URL),
+			URL:      e.URL,
 			Status:   e.Status,
 			Size:     int(e.Size),
 			TimeMs:   e.DurationMs,

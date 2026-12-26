@@ -44,11 +44,12 @@ func StartPersistentSessionObserver(connectURL string) (*PersistentSessionObserv
 	if err != nil {
 		return nil, err
 	}
-	browser, err := connectPersistentObserverBrowser(connectURL, 15*time.Second, 0, nil)
+	browser, disconnect, err := connectPersistentObserverBrowser(connectURL, 15*time.Second, 0, nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect continuous observer: %w", err)
 	}
 	if err := ensureContinuousLog(path); err != nil {
+		disconnect()
 		return nil, fmt.Errorf("open continuous observer log: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -56,8 +57,11 @@ func StartPersistentSessionObserver(connectURL string) (*PersistentSessionObserv
 		browser: browser,
 		path:    path,
 		ctx:     ctx,
-		cancel:  cancel,
-		pages:   make(map[proto.TargetTargetID]*Observer),
+		cancel: func() {
+			cancel()
+			disconnect()
+		},
+		pages: make(map[proto.TargetTargetID]*Observer),
 	}
 	if info, statErr := os.Stat(path); statErr == nil {
 		p.size = info.Size()

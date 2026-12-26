@@ -103,12 +103,13 @@ func RunVideoRuntime(ctx context.Context, opts VideoRuntimeOpts) (err error) {
 		_ = writeVideoRuntimeStatus(opts.StatusPath, status)
 	}()
 
-	browser, err := connectRodBrowser(opts.ConnectURL, 15*time.Second, 0, nil)
+	browser, disconnect, err := connectRodBrowser(opts.ConnectURL, 15*time.Second, 0, nil)
 	if err != nil {
 		return fmt.Errorf("video runtime connect: %w", err)
 	}
 	// Do not call browser.Close(): Rod maps it to Browser.close, which would
 	// terminate the managed daemon Chrome instead of only disconnecting us.
+	defer disconnect()
 	page, err := browser.PageFromTarget(proto.TargetTargetID(opts.TargetID))
 	if err != nil {
 		return fmt.Errorf("video runtime target %q: %w", opts.TargetID, err)

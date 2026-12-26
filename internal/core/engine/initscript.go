@@ -122,7 +122,7 @@ func ApplyInitScripts(page *rod.Page) error {
 		}
 		sources[e.Name()] = string(data)
 	}
-	key := pageSessionKey{browser: page.Browser(), session: page.SessionID}
+	key := sessionKey(page)
 	if len(sources) == 0 {
 		if _, ok := installedPageScripts.Load(key); !ok {
 			return nil

@@ -79,7 +79,6 @@ type Server struct {
 	// JSON-RPC framing. Never Shutdown() it: the binding marks it external.
 	ops          *runtime.Session
 	observer     *engine.Observer         // long-lived; feeds error/network info into snapshot
-	observerFn   context.CancelFunc       // cancel attached to the observer's context
 	blocker      *engine.InterceptSession // non-nil when anti-bot blocker is active
 	dialogPolicy *engine.DialogAutoPolicy
 	// emulation is the device profile installed by the `emulate` tool. CDP
@@ -258,6 +257,7 @@ func (s *Server) reapIfIdle() {
 	if s.closed || s.browser == nil || s.lastActivity.IsZero() {
 		return
 	}
+	s.browser.PruneClosedTabs()
 	idle := time.Since(s.lastActivity)
 	pageIdle := s.opts.PageIdleTimeout > 0 && idle >= s.opts.PageIdleTimeout
 	releaseDue := s.opts.IdleTimeout > 0 && idle >= s.opts.IdleTimeout
@@ -294,7 +294,7 @@ func (s *Server) reapIfIdle() {
 		}
 	case !releaseDue && !blankDue:
 		return
-	case engine.ProfileTenants(s.profileDir) > 0:
+	case engine.ProfileTenants(s.profileDir) != 0:
 		// Other servers work in tabs of this Chrome. Both stages below would
 		// take those tabs away from them, so they wait until the guests leave.
 		return
@@ -321,7 +321,7 @@ func (s *Server) nothingLeftOpenLocked() bool {
 	if s.closed || s.browser == nil || s.opts.Connect != "" || s.tenantRelease != nil {
 		return false
 	}
-	if engine.ProfileTenants(s.profileDir) > 0 {
+	if engine.ProfileTenants(s.profileDir) != 0 {
 		return false
 	}
 	blank, err := s.browser.OnlyBlankTabs()
@@ -375,32 +375,23 @@ func (s *Server) Close() {
 // (observer, blocker, snapshot). Caller MUST hold s.mu.
 func (s *Server) closeLocked() {
 	if s.rt != nil {
-		if hub := s.rt.EventHub(); hub != nil {
-			hub.Stop()
-		}
+		s.rt.DetachEvents()
 	} else if s.observer != nil {
 		_ = s.observer.Stop()
 	}
 	s.observer = nil
-	if s.observerFn != nil {
-		s.observerFn()
-		s.observerFn = nil
-	}
+	// A bound session holds its own page, browser, observer and refs.
+	// Dropping only the ref table keeps the previous browser reachable.
+	s.ops = nil
 	if s.blocker != nil {
 		_ = s.blocker.Stop()
 		s.blocker = nil
 	}
 	if s.browser != nil {
-		s.browser.Close()
+		s.browser.CloseProfile(s.profileDir, s.releaseTenantLocked)
 		s.browser = nil
 		s.page = nil
 		s.rt = nil
-		// Relaunch invalidates refs (@1, @2) from earlier snapshots: drop the
-		// ref table so ref-based tools tell the agent to re-snapshot instead
-		// of clicking into the void.
-		if s.ops != nil {
-			s.ops.SetRefs(nil)
-		}
 	}
 	s.releaseTenantLocked()
 }
@@ -434,14 +425,11 @@ func (s *Server) ensurePageLocked() (*engine.Browser, *rod.Page, error) {
 			// target leaves the browser alive while the cached rod.Page becomes
 			// unusable, which used to make every subsequent MCP call reuse the
 			// dead target forever. Probe the target itself before returning it.
-			if info, err := s.page.Timeout(alivenessProbeTimeout).Info(); err == nil && info != nil {
+			if _, err := engine.InspectionInfo(s.page); err == nil {
+				s.browser.PruneClosedTabs()
 				return s.browser, s.page, nil
 			} else {
-				targetID := string(s.page.TargetID)
-				reason := fmt.Sprintf("page target %s unavailable", targetID)
-				if err != nil {
-					reason = fmt.Sprintf("%s: %v", reason, err)
-				}
+				reason := fmt.Sprintf("page target %s unavailable: %v", s.page.TargetID, err)
 				s.recordRecoveryLocked(reason)
 				fmt.Fprintf(os.Stderr, "[ghostchrome mcp] %s — recovering page on the existing browser\n", reason)
 				if page, recoverErr := s.recoverPageLocked(s.browser, s.page); recoverErr == nil {
@@ -468,12 +456,17 @@ func (s *Server) ensurePageLocked() (*engine.Browser, *rod.Page, error) {
 		}
 		return b, page, nil
 	}
-	if s.browser != nil && s.page == nil && s.browser.Alive(alivenessProbeTimeout) {
+	if s.browser != nil {
+		if !s.browser.Alive(alivenessProbeTimeout) {
+			s.closeLocked()
+			return s.launchPageLocked()
+		}
 		page, err := s.browser.Page()
 		if err != nil {
+			s.closeLocked()
 			return nil, nil, err
 		}
-		s.page = page
+		s.bindPageLocked(s.browser, page)
 		return s.browser, page, nil
 	}
 	return s.launchPageLocked()
@@ -487,10 +480,7 @@ func (s *Server) recoverPageLocked(b *engine.Browser, previous *rod.Page) (*rod.
 	if err != nil {
 		return nil, err
 	}
-	if info, err := page.Timeout(alivenessProbeTimeout).Info(); err != nil || info == nil {
-		if err == nil {
-			err = errors.New("reacquired target returned no metadata")
-		}
+	if _, err := engine.InspectionInfo(page); err != nil {
 		return nil, err
 	}
 	s.bindPageLocked(b, page)
@@ -513,11 +503,10 @@ func (s *Server) bindPageLocked(b *engine.Browser, page *rod.Page) {
 	engine.StartDialogAutoHandler(page, s.dialogPolicy)
 	if s.rt == nil {
 		s.rt = engine.NewRuntime(b)
+		s.rt.NetworkMetadataOnly = true
 	}
 	if !s.opts.Stealth {
-		if hub := s.rt.AttachEvents(page); hub != nil {
-			s.observer = hub.Observer()
-		}
+		s.observer = s.rt.AttachEvents(page).Observer()
 	}
 	s.replayEmulationLocked(page)
 	pagesetup.PrewarmDomains(page)
@@ -566,6 +555,7 @@ func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 		}
 		s.profileDir = dir
 		bopts.UserDataDir = dir
+		bopts.SharedProfile = true
 	}
 
 	b, err := s.openBrowserLocked(bopts)
@@ -574,7 +564,7 @@ func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 	}
 	page, err := b.Page()
 	if err != nil {
-		b.Close()
+		b.CloseProfile(s.profileDir, s.releaseTenantLocked)
 		s.releaseTenantLocked()
 		return nil, nil, fmt.Errorf("page: %w", err)
 	}
@@ -596,40 +586,8 @@ func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 		}
 	}
 
-	// Long-lived Observer so the `errors` tool can return events accumulated
-	// since the session started, not only those captured during the call.
-	// Skipped in stealth mode: it subscribes to Runtime.consoleAPICalled /
-	// Runtime.exceptionThrown, which makes rod auto-enable the Runtime CDP
-	// domain on every session — a persistent, detectable signal in stealth
-	// mode. The `errors` tool degrades to empty instead of leaking it.
-	if s.opts.Stealth {
-		fmt.Fprintln(os.Stderr, "[ghostchrome mcp] observer disabled in stealth (avoids Runtime.enable); errors tool will return empty")
-	} else {
-		if s.rt == nil {
-			s.rt = engine.NewRuntime(b)
-		}
-		if hub := s.rt.AttachEvents(page); hub != nil {
-			s.observer = hub.Observer()
-		}
-	}
-
-	// Pre-enable CDP domains the first extract/snapshot will need. Each is
-	// idempotent on the page; doing them now means the first user-facing
-	// tool call doesn't pay one round-trip per domain (~5-20ms saved).
-	pagesetup.PrewarmDomains(page)
-
 	s.browser = b
-	s.page = page
-	if s.dialogPolicy == nil {
-		s.dialogPolicy = &engine.DialogAutoPolicy{Accept: true}
-	}
-	engine.StartDialogAutoHandler(page, s.dialogPolicy)
-	if s.rt == nil {
-		s.rt = engine.NewRuntime(b)
-	}
-	// A relaunch after a Chrome crash gets a virgin target: without this the
-	// agent keeps testing a phone shell on a 1920x1080 desktop viewport.
-	s.replayEmulationLocked(page)
+	s.bindPageLocked(b, page)
 	return b, page, nil
 }
 
@@ -824,9 +782,13 @@ func (s *Server) bindOps(page *rod.Page) *runtime.Session {
 // on the new target. Caller MUST hold s.mu.
 func (s *Server) syncFromOps(previous *rod.Page) {
 	adopted := s.ops.Page()
+	s.observer = s.rt.EventHub().Observer()
 	if adopted == nil {
 		// The last tab was closed and no replacement could be bound.
 		s.page = nil
+		if s.profileDir != "" || s.foreignChrome() {
+			s.quitAfterCall = true
+		}
 		return
 	}
 	if previous != nil && adopted.TargetID == previous.TargetID {
