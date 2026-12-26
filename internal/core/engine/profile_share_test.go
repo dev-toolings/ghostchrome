@@ -136,6 +136,16 @@ func TestProfileTenants(t *testing.T) {
 	}
 }
 
+func TestProfileTenantsRequiresReadableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, profileTenantsDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ProfileTenants(dir) == 0 {
+		t.Fatal("unreadable leases must not authorize shutdown")
+	}
+}
+
 // A guest that was killed cannot drop its lease: it must stop counting as soon
 // as its process is gone, or the owner would keep Chrome forever.
 func TestProfileTenantsDropsDeadLeases(t *testing.T) {

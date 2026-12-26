@@ -687,10 +687,12 @@ type TabInfo struct {
 // it was called on, shared by all clones. Called on a short-lived clone, a tab
 // first seen here (opened by the user or a sign-in flow) kept an expired
 // context forever, so switching to or closing it failed with "context deadline
-// exceeded". The indexes match Pages(), which switch and close resolve against:
-// both keep the page targets in Target.getTargets order.
+// exceeded". Switch and close resolve the same indexes in Target.getTargets
+// order, attaching only to the selected target.
 func ListTabs(browser *rod.Browser, currentTargetID string) ([]TabInfo, error) {
-	list, err := proto.TargetGetTargets{}.Call(browser.Timeout(2 * time.Second))
+	probe := browser.Timeout(2 * time.Second)
+	defer probe.CancelTimeout()
+	list, err := proto.TargetGetTargets{}.Call(probe)
 	if err != nil {
 		return nil, err
 	}
@@ -790,18 +792,11 @@ func PopupOpenedSince(page *rod.Page, before map[string]struct{}) *rod.Page {
 
 // SwitchTab activates the tab at the given index and returns its page.
 func SwitchTab(browser *rod.Browser, index int) (*rod.Page, error) {
-	pages, err := browser.Pages()
+	page, err := pageAtIndex(browser, index)
 	if err != nil {
 		return nil, err
 	}
-	if index < 0 || index >= len(pages) {
-		return nil, fmt.Errorf("tab index %d out of range (0-%d)", index, len(pages)-1)
-	}
-	_, err = pages[index].Activate()
-	if err != nil {
-		return nil, err
-	}
-	return pages[index], nil
+	return page.Activate()
 }
 
 // NewTab opens a new tab, optionally navigating to url (blank when empty),
@@ -838,19 +833,15 @@ func NewTab(browser *rod.Browser, url string) (*rod.Page, error) {
 
 // CloseTab closes the tab at the given index.
 func CloseTab(browser *rod.Browser, index int) (proto.TargetTargetID, error) {
-	pages, err := browser.Pages()
+	page, err := pageAtIndex(browser, index)
 	if err != nil {
 		return "", err
 	}
-	if index < 0 || index >= len(pages) {
-		return "", fmt.Errorf("tab index %d out of range (0-%d)", index, len(pages)-1)
+	if err := page.Close(); err != nil {
+		return page.TargetID, err
 	}
-	page := pages[index]
-	targetID := page.TargetID
-	// Drop per-target listener registry state before closing the target so a
-	// long-lived daemon does not retain the closed tab's identity.
 	forgetPageEventState(page)
-	return targetID, page.Close()
+	return page.TargetID, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -903,12 +894,22 @@ func (p *DialogAutoPolicy) Snapshot() (accept bool, prompt string) {
 	return accept, prompt
 }
 
-// StartDialogAutoHandler accepts or dismisses JavaScript dialogs as they open
-// so a click that triggers alert/confirm cannot stall the agent loop.
+// Request contexts and same-process frames create new Rod page pointers,
+// but share the same CDP session and its event subscriptions.
+type pageSessionKey struct {
+	browser *rod.Browser
+	session proto.TargetSessionID
+}
+
+func sessionKey(page *rod.Page) pageSessionKey {
+	return pageSessionKey{browser: page.Browser(), session: page.SessionID}
+}
+
 var (
-	dialogAutoOnce     sync.Map // *rod.Page -> struct{}
-	dialogAutoPolicies sync.Map // *rod.Page -> *DialogAutoPolicy
-	dialogAutoWaiters  sync.Map // *rod.Page -> *dialogWaiter
+	dialogAutoOnce     sync.Map // pageSessionKey -> listener page
+	dialogAutoPolicies sync.Map // pageSessionKey -> *DialogAutoPolicy
+	dialogAutoWaiters  sync.Map // pageSessionKey -> *dialogWaiter
+	fileChooserOnce    sync.Map // pageSessionKey -> listener page
 )
 
 type dialogWaiter struct {
@@ -922,15 +923,16 @@ type dialogOutcome struct {
 	err    error
 }
 
+// StartDialogAutoHandler keeps one dialog listener per live CDP session.
 func StartDialogAutoHandler(page *rod.Page, policy *DialogAutoPolicy) {
 	if page == nil || policy == nil {
 		return
 	}
-	// Navigation can reset Page domain state. Re-enable it on every call while
-	// keeping exactly one event listener for each rod.Page instance.
+	// Navigation can reset Page domain state.
 	_ = proto.PageEnable{}.Call(page)
-	dialogAutoPolicies.Store(page, policy)
-	if _, loaded := dialogAutoOnce.LoadOrStore(page, struct{}{}); loaded {
+	key := sessionKey(page)
+	dialogAutoPolicies.Store(key, policy)
+	if _, loaded := dialogAutoOnce.LoadOrStore(key, page); loaded {
 		return
 	}
 	StartFileChooserIntercept(page)
@@ -938,13 +940,13 @@ func StartDialogAutoHandler(page *rod.Page, policy *DialogAutoPolicy) {
 	// each event races with back-to-back alert() calls (the second dialog can
 	// open before the next WaitEvent is registered). EachEvent stays subscribed
 	// for the page lifetime and does not disable Page.enable after handling.
-	go page.EachEvent(func(event *proto.PageJavascriptDialogOpening) {
+	wait := page.EachEvent(func(event *proto.PageJavascriptDialogOpening) {
 		// An explicit HandleNextDialog call takes precedence over the default
 		// auto policy. This keeps the CLI's one-shot dialog command usable even
 		// when navigation already installed the persistent auto handler.
-		if raw, ok := dialogAutoWaiters.Load(page); ok {
+		if raw, ok := dialogAutoWaiters.Load(key); ok {
 			waiter := raw.(*dialogWaiter)
-			if dialogAutoWaiters.CompareAndDelete(page, waiter) {
+			if dialogAutoWaiters.CompareAndDelete(key, waiter) {
 				accept, prompt := waiter.accept, waiter.prompt
 				err := proto.PageHandleJavaScriptDialog{
 					Accept:     accept,
@@ -968,7 +970,7 @@ func StartDialogAutoHandler(page *rod.Page, policy *DialogAutoPolicy) {
 			}
 		}
 		currentPolicy := policy
-		if current, ok := dialogAutoPolicies.Load(page); ok {
+		if current, ok := dialogAutoPolicies.Load(key); ok {
 			currentPolicy = current.(*DialogAutoPolicy)
 		}
 		accept, prompt := currentPolicy.Snapshot()
@@ -976,7 +978,15 @@ func StartDialogAutoHandler(page *rod.Page, policy *DialogAutoPolicy) {
 			Accept:     accept,
 			PromptText: prompt,
 		}.Call(page)
-	})()
+	})
+	go func() {
+		wait()
+		// The user or a popup can close the target outside CloseTab.
+		if dialogAutoOnce.CompareAndDelete(key, page) {
+			dialogAutoPolicies.Delete(key)
+			dialogAutoWaiters.Delete(key)
+		}
+	}()
 }
 
 // EnableDialogAutoAccept ensures the page has a dialog listener even when the
@@ -987,21 +997,11 @@ func EnableDialogAutoAccept(page *rod.Page) {
 		return
 	}
 	policy := &DialogAutoPolicy{Accept: true}
-	if existing, ok := dialogAutoPolicies.Load(page); ok {
+	if existing, ok := dialogAutoPolicies.Load(sessionKey(page)); ok {
 		policy = existing.(*DialogAutoPolicy)
 	}
 	StartDialogAutoHandler(page, policy)
 }
-
-// fileChooserOnce is keyed by the underlying CDP session, not *rod.Page:
-// Rod returns a fresh Page clone for every iframe.Frame() call. Pointer keys
-// would therefore register another event listener on every extraction.
-type pageSessionKey struct {
-	browser *rod.Browser
-	session proto.TargetSessionID
-}
-
-var fileChooserOnce sync.Map // pageSessionKey -> struct{}
 
 // forgetPageEventState releases registry entries after a target is closed.
 // The event goroutines are tied to Rod's page context and terminate with the
@@ -1011,29 +1011,30 @@ func forgetPageEventState(page *rod.Page) {
 	if page == nil {
 		return
 	}
-	fileChooserOnce.Delete(pageSessionKey{browser: page.Browser(), session: page.SessionID})
-	installedPageScripts.Delete(pageSessionKey{browser: page.Browser(), session: page.SessionID})
-	dialogAutoOnce.Delete(page)
-	dialogAutoPolicies.Delete(page)
-	dialogAutoWaiters.Delete(page)
+	forgetSessionState(sessionKey(page))
+}
+
+func forgetSessionState(key pageSessionKey) {
+	forgetRodSession(key.browser, key.session)
+	fileChooserOnce.Delete(key)
+	installedPageScripts.Delete(key)
+	dialogAutoOnce.Delete(key)
+	dialogAutoPolicies.Delete(key)
+	dialogAutoWaiters.Delete(key)
 }
 
 func forgetBrowserEventState(browser *rod.Browser) {
 	if browser == nil {
 		return
 	}
-	installedPageScripts.Range(func(key, _ any) bool {
-		if key.(pageSessionKey).browser == browser {
-			installedPageScripts.Delete(key)
-		}
-		return true
-	})
-	pages, err := browser.Pages()
-	if err != nil {
-		return
-	}
-	for _, page := range pages {
-		forgetPageEventState(page)
+	// Pages would attach to unrelated targets and cannot find closed ones.
+	for _, registry := range []*sync.Map{&installedPageScripts, &fileChooserOnce, &dialogAutoOnce, &dialogAutoPolicies, &dialogAutoWaiters} {
+		registry.Range(func(key, _ any) bool {
+			if key.(pageSessionKey).browser == browser {
+				registry.Delete(key)
+			}
+			return true
+		})
 	}
 }
 
@@ -1044,11 +1045,15 @@ func StartFileChooserIntercept(page *rod.Page) {
 		return
 	}
 	_ = proto.PageSetInterceptFileChooserDialog{Enabled: true}.Call(page)
-	key := pageSessionKey{browser: page.Browser(), session: page.SessionID}
-	if _, loaded := fileChooserOnce.LoadOrStore(key, struct{}{}); !loaded {
-		go page.EachEvent(func(e *proto.PageFileChooserOpened) {
+	key := sessionKey(page)
+	if _, loaded := fileChooserOnce.LoadOrStore(key, page); !loaded {
+		wait := page.EachEvent(func(e *proto.PageFileChooserOpened) {
 			// Swallow the chooser. Native dialogs hang headless Chrome.
-		})()
+		})
+		go func() {
+			wait()
+			fileChooserOnce.CompareAndDelete(key, page)
+		}()
 	}
 }
 
@@ -1076,16 +1081,17 @@ func HandleNextDialog(page *rod.Page, accept bool, promptText string, timeout ti
 	// Navigation installs the persistent auto handler. Route a one-shot
 	// explicit request through that listener so it cannot lose a race to the
 	// default auto-accept callback.
-	if _, auto := dialogAutoOnce.Load(page); auto {
+	key := sessionKey(page)
+	if _, auto := dialogAutoOnce.Load(key); auto {
 		waiter := &dialogWaiter{
 			accept: accept,
 			prompt: promptText,
 			done:   make(chan dialogOutcome, 1),
 		}
-		if _, loaded := dialogAutoWaiters.LoadOrStore(page, waiter); loaded {
+		if _, loaded := dialogAutoWaiters.LoadOrStore(key, waiter); loaded {
 			return nil, fmt.Errorf("dialog: another handler is already waiting")
 		}
-		defer dialogAutoWaiters.CompareAndDelete(page, waiter)
+		defer dialogAutoWaiters.CompareAndDelete(key, waiter)
 		select {
 		case outcome := <-waiter.done:
 			if outcome.err != nil {

@@ -72,6 +72,9 @@ type ObserverOpts struct {
 	Duration   time.Duration // 0 = unlimited
 	BufferSize int           // channel buffer; default 256
 	History    int           // Drain ring size; 0 = default 1000
+	// MCP snapshots report request metadata. Full observers (including the
+	// JSONL event stream) still capture headers and bodies by default.
+	networkMetadataOnly bool
 }
 
 // ObserverStats holds counters for each kind.
@@ -97,9 +100,6 @@ type pendingNet struct {
 	reqHeaders map[string]string
 	resHeaders map[string]string
 	postData   string
-	body       string
-	bodyBase64 bool
-	bodyError  string
 }
 
 // Observer multiplexes CDP Network + Runtime + Page events into a unified channel.
@@ -154,12 +154,13 @@ func (o *Observer) Start(ctx context.Context) error {
 	_ = (proto.LogEnable{}).Call(o.page)
 
 	// Derive a scoped context so we can cancel all goroutines on Stop.
-	ctx, o.cancel = context.WithCancel(ctx)
-
 	if o.opts.Duration > 0 {
 		ctx, o.cancel = context.WithTimeout(ctx, o.opts.Duration)
+	} else {
+		ctx, o.cancel = context.WithCancel(ctx)
 	}
 
+	stopOnDetach := context.AfterFunc(o.page.GetContext(), o.cancel)
 	o.wg.Add(1)
 	go o.listenNetwork(ctx)
 
@@ -178,7 +179,10 @@ func (o *Observer) Start(ctx context.Context) error {
 	go o.listenPage(ctx)
 
 	// Closer goroutine: wait for all listeners then close the events channel.
-	go o.waitAndClose()
+	go func() {
+		defer stopOnDetach()
+		o.waitAndClose()
+	}()
 
 	return nil
 }
@@ -187,6 +191,7 @@ func (o *Observer) waitAndClose() {
 	o.wg.Wait()
 	o.mu.Lock()
 	o.closing = true
+	o.pending = nil
 	o.stopOnce.Do(func() { close(o.events) })
 	o.mu.Unlock()
 	close(o.stopped)
@@ -259,6 +264,10 @@ func (o *Observer) WriteNDJSON(ctx context.Context, w io.Writer) error {
 // emit sends an event to the channel and records it in the history.
 // Returns false if the event was dropped (channel full).
 func (o *Observer) emit(evt ObserverEvent) bool {
+	if o.opts.networkMetadataOnly {
+		// A data URL can contain the entire document, even in a page event.
+		evt.URL = ElideDataURL(evt.URL)
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closing {
@@ -382,7 +391,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func redirectNetEvent(
+func (o *Observer) redirectNetEvent(
 	requestID proto.NetworkRequestID,
 	e *proto.NetworkRequestWillBeSent,
 	p *pendingNet,
@@ -407,16 +416,18 @@ func redirectNetEvent(
 	resType := string(e.Type)
 	frameID := string(e.FrameID)
 	evt := ObserverEvent{
-		TS:         time.Now().UnixMilli(),
-		Kind:       KindNet,
-		Method:     method,
-		URL:        url,
-		Status:     e.RedirectResponse.Status,
-		MimeType:   e.RedirectResponse.MIMEType,
-		Type:       resType,
-		RequestID:  string(requestID),
-		ResHeaders: cloneHeaders(flattenHeaders(e.RedirectResponse.Headers)),
-		Frame:      frameID,
+		TS:        time.Now().UnixMilli(),
+		Kind:      KindNet,
+		Method:    method,
+		URL:       url,
+		Status:    e.RedirectResponse.Status,
+		MimeType:  e.RedirectResponse.MIMEType,
+		Type:      resType,
+		RequestID: string(requestID),
+		Frame:     frameID,
+	}
+	if !o.opts.networkMetadataOnly {
+		evt.ResHeaders = flattenHeaders(e.RedirectResponse.Headers)
 	}
 	if p != nil {
 		method = firstNonEmpty(p.method, method)
@@ -429,8 +440,8 @@ func redirectNetEvent(
 		if p.startedAt > 0 {
 			evt.DurationMs = int64((float64(e.Timestamp) - p.startedAt) * 1000)
 		}
-	} else {
-		evt.ReqHeaders = cloneHeaders(flattenHeaders(e.Request.Headers))
+	} else if !o.opts.networkMetadataOnly {
+		evt.ReqHeaders = flattenHeaders(e.Request.Headers)
 	}
 
 	if evt.DurationMs < 0 {
@@ -451,13 +462,16 @@ func (o *Observer) acceptConsoleLevel(l string) bool {
 	return false
 }
 
+// Run the Rod subscription in the tracked listener itself. Stop must wait
+// for the last callback, including an in-flight response body read.
+func (o *Observer) listen(ctx context.Context, callbacks ...any) {
+	o.page.Context(ctx).EachEvent(callbacks...)()
+}
+
 // listenNetwork subscribes to the four Network.* events.
 func (o *Observer) listenNetwork(ctx context.Context) {
 	defer o.wg.Done()
-	scoped, cancel := o.page.WithCancel()
-	defer cancel()
-
-	stop := scoped.EachEvent(
+	o.listen(ctx,
 		func(e *proto.NetworkRequestWillBeSent) {
 			o.mu.Lock()
 			p := o.pending[e.RequestID]
@@ -468,7 +482,7 @@ func (o *Observer) listenNetwork(ctx context.Context) {
 
 			var redirectEvent *ObserverEvent
 			if e.RedirectResponse != nil {
-				evt, ok := redirectNetEvent(e.RequestID, e, p)
+				evt, ok := o.redirectNetEvent(e.RequestID, e, p)
 				if ok {
 					redirectEvent = &evt
 				}
@@ -482,8 +496,10 @@ func (o *Observer) listenNetwork(ctx context.Context) {
 			p.status = 0
 			p.mimeType = ""
 			p.requestID = string(e.RequestID)
-			p.reqHeaders = cloneHeaders(flattenHeaders(e.Request.Headers))
-			p.postData = e.Request.PostData
+			if !o.opts.networkMetadataOnly {
+				p.reqHeaders = flattenHeaders(e.Request.Headers)
+				p.postData = e.Request.PostData
+			}
 			o.mu.Unlock()
 
 			if redirectEvent != nil {
@@ -499,66 +515,46 @@ func (o *Observer) listenNetwork(ctx context.Context) {
 			}
 			p.status = e.Response.Status
 			p.mimeType = e.Response.MIMEType
-			p.resHeaders = cloneHeaders(flattenHeaders(e.Response.Headers))
+			if !o.opts.networkMetadataOnly {
+				p.resHeaders = flattenHeaders(e.Response.Headers)
+			}
 			o.mu.Unlock()
 		},
 		func(e *proto.NetworkLoadingFinished) {
 			o.mu.Lock()
 			p := o.pending[e.RequestID]
-			if p == nil {
-				o.mu.Unlock()
-				return
-			}
-			method := p.method
-			url := p.url
-			resType := p.resType
-			frameID := p.frameID
-			startedAt := p.startedAt
-			status := p.status
-			mimeType := p.mimeType
-			requestID := p.requestID
-			reqHeaders := cloneHeaders(p.reqHeaders)
-			resHeaders := cloneHeaders(p.resHeaders)
-			postData := p.postData
-			body, bodyBase64, bodyErr := getResponseBody(o.page, e.RequestID)
-			if bodyErr == nil {
-				p.body = body
-				p.bodyBase64 = bodyBase64
-			} else {
-				p.bodyError = bodyErr.Error()
-			}
-			bodyOut := p.body
-			bodyBase64Out := p.bodyBase64
-			bodyErrorOut := p.bodyError
 			delete(o.pending, e.RequestID)
 			o.mu.Unlock()
 
-			if !o.acceptNetType(resType) || !o.acceptNetURL(url) {
+			if p == nil || !o.acceptNetType(p.resType) || !o.acceptNetURL(p.url) {
 				return
 			}
-			var durMs int64
-			if startedAt > 0 {
-				durMs = int64((float64(e.Timestamp) - startedAt) * 1000)
-			}
-			o.emit(ObserverEvent{
+			evt := ObserverEvent{
 				TS:         time.Now().UnixMilli(),
 				Kind:       KindNet,
-				Method:     method,
-				URL:        url,
-				Status:     status,
-				MimeType:   mimeType,
-				Type:       resType,
-				RequestID:  requestID,
-				ReqHeaders: reqHeaders,
-				ResHeaders: resHeaders,
-				PostData:   postData,
-				Body:       bodyOut,
-				BodyBase64: bodyBase64Out,
-				BodyError:  bodyErrorOut,
+				Method:     p.method,
+				URL:        p.url,
+				Status:     p.status,
+				MimeType:   p.mimeType,
+				Type:       p.resType,
+				RequestID:  p.requestID,
+				ReqHeaders: p.reqHeaders,
+				ResHeaders: p.resHeaders,
+				PostData:   p.postData,
 				Size:       int64(e.EncodedDataLength),
-				DurationMs: durMs,
-				Frame:      frameID,
-			})
+				Frame:      p.frameID,
+			}
+			if p.startedAt > 0 {
+				evt.DurationMs = int64((float64(e.Timestamp) - p.startedAt) * 1000)
+			}
+			if !o.opts.networkMetadataOnly {
+				var err error
+				evt.Body, evt.BodyBase64, err = getResponseBody(o.page.Context(ctx), e.RequestID)
+				if err != nil {
+					evt.BodyError = err.Error()
+				}
+			}
+			o.emit(evt)
 		},
 		func(e *proto.NetworkLoadingFailed) {
 			o.mu.Lock()
@@ -596,19 +592,12 @@ func (o *Observer) listenNetwork(ctx context.Context) {
 			})
 		},
 	)
-	go stop()
-
-	<-ctx.Done()
-	cancel()
 }
 
 // listenConsole subscribes to Runtime.consoleAPICalled and Runtime.exceptionThrown.
 func (o *Observer) listenConsole(ctx context.Context) {
 	defer o.wg.Done()
-	scoped, cancel := o.page.WithCancel()
-	defer cancel()
-
-	stop := scoped.EachEvent(
+	o.listen(ctx,
 		func(e *proto.RuntimeConsoleAPICalled) {
 			level := string(e.Type)
 			if !o.acceptConsoleLevel(level) {
@@ -668,10 +657,6 @@ func (o *Observer) listenConsole(ctx context.Context) {
 			})
 		},
 	)
-	go stop()
-
-	<-ctx.Done()
-	cancel()
 }
 
 // listenLog subscribes to Log.entryAdded — the browser-side log channel
@@ -681,10 +666,7 @@ func (o *Observer) listenConsole(ctx context.Context) {
 // JavaScript console.log() but from the browser itself.
 func (o *Observer) listenLog(ctx context.Context) {
 	defer o.wg.Done()
-	scoped, cancel := o.page.WithCancel()
-	defer cancel()
-
-	stop := scoped.EachEvent(
+	o.listen(ctx,
 		func(e *proto.LogEntryAdded) {
 			if e.Entry == nil {
 				return
@@ -707,18 +689,11 @@ func (o *Observer) listenLog(ctx context.Context) {
 			})
 		},
 	)
-	go stop()
-
-	<-ctx.Done()
-	cancel()
 }
 
 // listenPage subscribes to Page.frameNavigated, Page.lifecycleEvent, Page.loadEventFired.
 func (o *Observer) listenPage(ctx context.Context) {
 	defer o.wg.Done()
-	scoped, cancel := o.page.WithCancel()
-	defer cancel()
-	_ = proto.PageSetLifecycleEventsEnabled{Enabled: true}.Call(scoped)
 
 	lifecycleAllowed := map[proto.PageLifecycleEventName]bool{
 		"load":             true,
@@ -726,7 +701,7 @@ func (o *Observer) listenPage(ctx context.Context) {
 		"networkIdle":      true,
 	}
 
-	stop := scoped.EachEvent(
+	o.listen(ctx,
 		func(e *proto.PageFrameNavigated) {
 			loader := ""
 			if e.Frame != nil {
@@ -773,10 +748,6 @@ func (o *Observer) listenPage(ctx context.Context) {
 			})
 		},
 	)
-	go stop()
-
-	<-ctx.Done()
-	cancel()
 }
 
 func joinParts(parts []string, sep string) string {

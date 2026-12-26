@@ -214,13 +214,12 @@ Rationale:
 The standalone `ghostchrome-mcp` server has its own lifecycle: it holds one
 Chrome on the persistent `mcp` profile (`GHOSTCHROME_PROFILE`, or a throwaway
 one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists. Several
-servers on one profile share one Chrome: the first launches and owns it, the
-others join it through the profile's `DevToolsActivePort` and work in a tab of
-their own (`internal/core/engine/profile_share.go`, `openBrowserLocked` in
-`internal/surface/mcp/server.go`). A Chrome the server launched quits with its
-last page: when `tabs close` leaves no tab showing a page, and, for a visible
-Chrome, when it is idle in that state (`nothingLeftOpenLocked`). Details:
-`docs/mcp.md`.
+servers share one Chrome through the profile's `DevToolsActivePort`. Keep
+automatic tab cleanup scoped to the targets each server created. If the
+launcher exits first, guests keep their live pages. Only the last user can
+quit a dedicated Chrome (`internal/core/engine/profile_share.go` and
+`internal/surface/mcp/server.go`). Keep the MCP snapshot observer limited to
+network metadata. See `docs/mcp.md` for lifecycle and capture behavior.
 
 When designing new commands, flags, or SDK call paths, assume the implicit daemon is
 the default execution context. `--connect=auto`, explicit `--connect ws://...`, and

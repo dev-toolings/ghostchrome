@@ -42,6 +42,7 @@ func (s *Session) Bind(b Binding) {
 	s.browser = b.Browser
 	s.page = b.Page
 	s.rt = b.Runtime
+	s.observer = s.rt.EventHub().Observer()
 	if b.DialogPolicy != nil {
 		s.dialogPolicy = b.DialogPolicy
 	}

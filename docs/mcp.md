@@ -69,23 +69,24 @@ Several MCP servers can use one profile at the same time, for example one per
 agent session. Two Chromes cannot open the same profile, so the first server to
 need it launches Chrome and owns the process, and every later server joins that
 Chrome (through the `DevToolsActivePort` file of the profile) and works in a
-window of its own. Cookies and logins are common to all of them; pages, refs,
-and emulation are not.
+window of its own. Cookies and logins are shared. Each server tracks the
+target IDs of the tabs it creates. When Chrome closes a background tab,
+the next tool call or idle check confirms that the target is gone before
+discarding its cached snapshot and ownership record.
 
-- A guest closes only its own tab: when its session ends, and when it goes idle
-  in a headless Chrome. A visible window stays open like the owner's.
-- The Chrome a server launched does not outlive its last page. When `tabs`
-  `close` leaves no tab showing a page (none at all, or only blank ones) and no
-  guest is attached, Chrome quits at once; a visible Chrome left idle in that
-  state quits after `GHOSTCHROME_IDLE_TIMEOUT`. The next tool call relaunches
-  it on the same profile. An agent that closes the tabs it opened therefore
-  leaves no empty window on the user's screen.
-- The owner neither blanks pages nor releases Chrome while a guest is attached.
-  Guests are recorded as lease files under `.ghostchrome-tenants/` in the
-  profile; a lease whose process is gone stops counting.
-- When the owner's session ends, its Chrome ends with it. The next tool call of
-  a guest relaunches Chrome on the profile and owns it from then on: logins are
-  kept, its page is a new one, so snapshot again.
+- On shutdown a guest closes its own tabs and disconnects its CDP client.
+  Headless guests also do this on idle. Switching tabs does not transfer
+  ownership. An explicit `GHOSTCHROME_CONNECT` never authorizes quitting Chrome.
+- When `tabs close` leaves only the launcher's blank tabs or no tabs, a
+  dedicated Chrome quits if there are no other users. A visible Chrome left
+  idle in that state quits after `GHOSTCHROME_IDLE_TIMEOUT`. The next browser
+  tool can launch it again. Avoid polling `tabs list` after the final close.
+- A guest holds a lease in `.ghostchrome-tenants/` inside the profile.
+  If the launcher exits first, it leaves a handoff for that Chrome instance
+  and releases its own tabs. Guests keep their existing pages. The final
+  guest may quit that instance only if no other tabs or contexts remain.
+  Shared profiles use explicit shutdown so the launcher process can exit
+  independently. An abrupt process kill can leave Chrome running.
 - Launch options (`GHOSTCHROME_HEADLESS`, `GHOSTCHROME_PROXY`) are those of the
   server that launched Chrome. `tabs` lists the tabs of every session; drive
   only your own.
@@ -133,6 +134,11 @@ or `ref:3` interchangeably and normalizes to `@3`.
 Page status + console + network + DOM with refs. The canonical first
 call when an agent visits or revisits a page. Fuses what the CLI does as
 `preview` + `extract` + `errors` into one tool result.
+
+The active tab's snapshot observer retains request metadata such as URL,
+status, type, size and duration. It skips HTTP headers, POST data and response
+bodies. A tab change replaces this observer and its history. Explicit network
+capture and the standard JSONL event stream retain their own capture settings.
 
 Extraction includes descendant frames through closed shadow roots, with separate
 CDP sessions for out-of-process frames, up to three frame levels. A CSS scope

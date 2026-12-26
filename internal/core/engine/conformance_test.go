@@ -106,13 +106,15 @@ func TestNavigateUsesEventHub(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires Chrome")
 	}
+	const html = "<!doctype html><title>hub</title><body><button>Go</button></body>"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte("<!doctype html><title>hub</title><body><button>Go</button></body>"))
+		_, _ = w.Write([]byte(html))
 	}))
 	t.Cleanup(server.Close)
 	_, page := newIsolatedPage(t)
-	if _, err := StartEventHub(page); err != nil {
+	hub, err := StartEventHub(page)
+	if err != nil {
 		t.Fatal(err)
 	}
 	info, err := Navigate(page, server.URL, "domcontentloaded")
@@ -122,6 +124,19 @@ func TestNavigateUsesEventHub(t *testing.T) {
 	if info == nil || info.URL == "" {
 		t.Fatal("empty page info")
 	}
+	// Only the MCP snapshot observer opts out of payloads. The default hub
+	// feeds clients that explicitly request complete network events.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, evt := range hub.Drain(0) {
+			if evt.Kind == KindNet && evt.URL == server.URL+"/" && evt.Body == html &&
+				len(evt.ReqHeaders) != 0 && len(evt.ResHeaders) != 0 {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("default event hub lost the HTTP payload")
 }
 
 func TestConformanceCoreLoop(t *testing.T) {

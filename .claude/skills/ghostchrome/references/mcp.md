@@ -121,34 +121,34 @@ client supports them:
 | `GHOSTCHROME_TIMEOUT` | Bound individual tool operations. |
 | `GHOSTCHROME_MCP_PREWARM` | Launch the browser at startup instead of on the first tool call. |
 | `GHOSTCHROME_IDLE_TIMEOUT` | Release idle Chrome while retaining the stdio server. |
-| `GHOSTCHROME_PAGE_IDLE_TIMEOUT` | Earlier cleanup: blank owned pages, or close the server's tab in an attached Chrome. |
+| `GHOSTCHROME_PAGE_IDLE_TIMEOUT` | Earlier cleanup of owned pages or the server's tabs in an attached Chrome. |
 
-After 5 minutes without a tool call the pages go back to `about:blank` (or, with
-`--connect`, the tab the server opened is closed); snapshot again afterwards.
+After 5 minutes without a tool call a headless server can blank its pages
+or release its browser. A server attached to an external Chrome closes its
+own tabs. Take a new snapshot when resuming.
 The default idle timeout is 5 minutes. The MCP process remains available while
 the browser is released; the next browser tool call recreates the context. This
 keeps idle RSS bounded without requiring a client re-registration.
 
-A visible Chrome (the default where a display exists) is treated as a live user
-session: its pages are never blanked. It is the agent's job not to leave a
-window behind: when the browsing task is done, close every tab opened during it
-with `tabs` `close`. Once no tab shows a page any more, the Chrome this server
-launched quits by itself (the result says `Chrome quit`) and relaunches on the
-next call. A visible Chrome left idle with only blank tabs also quits after the
-idle timeout. Never kill Chrome processes to close the window.
+A visible Chrome keeps its pages on idle. On success, error or cancellation,
+close only the tabs created for the task with `tabs` `close`. Check the target
+IDs before using tab indexes. A dedicated Chrome with no other users can quit
+after the last page closes or after the idle timeout. Avoid `tabs list` after
+the final close because a new call can launch Chrome again. Never kill Chrome
+processes to close the window.
 
 Several agent sessions can run at once on the same profile. The first server
-launches Chrome; each later one joins it and works in a window of its own with
-the same logins. `tabs` then lists the tabs of every session: drive only your
-own. When the session that launched Chrome ends, the next tool call relaunches
-it on the same profile with the logins intact and a new page, so snapshot again.
+launches Chrome. Each later one joins it and works in a window of its own with
+the same logins. `tabs` lists the tabs of every session. Drive only your own.
+If the launcher exits first, guests keep their live pages. The last guest
+can release the dedicated Chrome once no other user remains.
 
 ## Lifecycle and protocol hygiene
 
 Keep JSON-RPC protocol traffic on stdin/stdout. Treat stderr as diagnostics and
 never parse it as tool output. Allow the client to close stdin when the flow is
-complete. On graceful shutdown, the server closes its page, browser, and profile
-handles. If a server appears stuck, inspect `ghostchrome setup doctor
+complete. On graceful shutdown, the server releases its tabs and disconnects
+its CDP client. If a server appears stuck, inspect `ghostchrome setup doctor
 --strict` and the client process tree before stopping it; do not kill unrelated
 Chrome instances.
 
