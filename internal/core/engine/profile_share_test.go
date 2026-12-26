@@ -141,8 +141,8 @@ func TestProfileTenantsRequiresReadableDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, profileTenantsDir), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ProfileTenants(dir) == 0 {
-		t.Fatal("unreadable leases must not authorize shutdown")
+	if n := ProfileTenants(dir); n != -1 {
+		t.Fatalf("unreadable leases: %d tenants, want -1 to prevent shutdown", n)
 	}
 }
 

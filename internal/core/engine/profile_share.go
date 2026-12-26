@@ -168,12 +168,18 @@ func ProfileTenants(profileDir string) int {
 		return 0
 	}
 	dir := filepath.Join(profileDir, profileTenantsDir)
+	// On Windows a directory read on a regular file can look like a
+	// missing path. Only an absent lease directory means nobody joined.
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil || !info.IsDir() {
+		return -1
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			return -1
-		}
-		return 0
+		return -1
 	}
 	alive := map[int]bool{}
 	count := 0
