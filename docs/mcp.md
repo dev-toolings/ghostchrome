@@ -83,7 +83,10 @@ discarding its cached snapshot and ownership record.
   tool can launch it again. Avoid polling `tabs list` after the final close.
 - A guest holds a lease in `.ghostchrome-tenants/` inside the profile.
   If the launcher exits first, it leaves a handoff for that Chrome instance
-  and releases its own tabs. Guests keep their existing pages. The final
+  and releases its own tabs. During shutdown, the server waits for Chrome's
+  `Target.targetDestroyed` events within the existing five-second cleanup
+  deadline. This keeps a page finishing its unload handler from being
+  counted as another user. Guests keep their existing pages. The final
   guest may quit that instance only if no other tabs or contexts remain.
   Shared profiles use explicit shutdown so the launcher process can exit
   independently. An abrupt process kill can leave Chrome running.

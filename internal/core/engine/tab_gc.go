@@ -141,9 +141,26 @@ func (b *Browser) closeCreatedTabs() {
 	// connection and exact IDs, never a shifting index or the active tab.
 	rb := b.browser.Timeout(5 * time.Second)
 	defer rb.CancelTimeout()
+	// Target.closeTarget acknowledges the request before pagehide finishes.
+	// Subscribe first and keep the profile lock until Chrome destroys our
+	// targets, so the next guest doesn't count a departing tab as another user.
+	events := rb.Event()
+	pending := make(map[proto.TargetTargetID]bool, len(b.createdTabs))
 	for id := range b.createdTabs {
-		_, _ = (proto.TargetCloseTarget{TargetID: id}).Call(rb)
+		if _, err := (proto.TargetCloseTarget{TargetID: id}).Call(rb); err == nil {
+			pending[id] = true
+		}
 		_ = b.DeleteSnapshot(id)
+	}
+	for len(pending) > 0 {
+		msg, ok := <-events
+		if !ok {
+			return // disconnected or the shared shutdown deadline expired
+		}
+		var destroyed proto.TargetTargetDestroyed
+		if msg.Load(&destroyed) {
+			delete(pending, destroyed.TargetID)
+		}
 	}
 }
 
