@@ -62,7 +62,7 @@ Use a bounded, observable loop:
 1. Define the target URL, required outcome, and permitted side effects. Treat
    login, purchases, submissions, deletion, and external messages as explicit
    user-authorized actions; observation alone does not authorize them.
-2. Select a named session in CLI mode, or reuse the single MCP server context.
+2. Select a named session in CLI mode, or reuse this workflow's MCP connection.
    Choose a dedicated profile only when cookies or storage must persist.
 3. Navigate with an appropriate wait strategy. Prefer `stable` for dynamic
    pages, `load` for ordinary documents, and `none` only when an explicit later
@@ -137,8 +137,9 @@ an uncertain outcome instead of duplicating an external action.
 ## Performance and concurrency
 
 Keep one browser context per logical workflow. In CLI mode, a named session or
-the JSONL loop amortizes startup while retaining state. In MCP mode, the server
-owns one context and its idle reaper bounds dormant Chrome memory. Avoid opening
+the JSONL loop amortizes startup while retaining state. In MCP mode, each
+connection owns its interactive state. An on-demand worker can exit between
+calls. After a cold wake, take a fresh snapshot before acting. Avoid opening
 parallel tabs or sessions unless the task explicitly requires concurrency and
 the resulting isolation is understood.
 

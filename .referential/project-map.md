@@ -63,6 +63,9 @@ The main `internal/core/engine/` split is:
   `internal/core/engine/stealth.go`, `internal/core/antibot/`.
 - Protocol surfaces: `internal/surface/cli/`, `internal/surface/mcp/`,
   `internal/surface/ai/`, orchestrated through `internal/runtime/`.
+- On-demand MCP uses `internal/setup/activation.go` for installation,
+  `internal/core/activation/` for sockets and diagnostics, and
+  `internal/surface/mcp/demand.go` for per-session ownership.
 
 ## Command Groups
 
@@ -70,7 +73,7 @@ The Cobra root groups commands into these families:
 
 | Group | Examples |
 |---|---|
-| Session | `serve`, `login`, `import-profile`, `extensions` |
+| Session | `serve`, `login`, `import-profile`, `extensions`, `ps`, `gc` |
 | Navigate | `navigate`, `back`, `forward`, `scroll`, `viewport`, `tabs` |
 | Observe | `extract`, `preview`, `eval`, `errors`, `capture`, `screenshot`, `perf` |
 | Interact | `click`, `type`, `press`, `hover`, `select`, `fill-form`, `upload`, `drag` |

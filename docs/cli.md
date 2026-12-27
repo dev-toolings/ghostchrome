@@ -4,10 +4,9 @@ Every ghostchrome command, grouped by execution path. All commands accept
 the global flags listed [at the bottom](#global-flags). Run `ghostchrome
 <command> --help` for the full per-command flag list.
 
-By default every command auto-launches a temporary Chrome and shuts it
-down on exit. Pass `--connect=auto` (after running `ghostchrome serve`
-once) to share one long-lived Chrome across calls — recommended for
-agent loops and bulk scraping.
+Browser commands reuse the implicit `default` session unless an explicit
+connection, a named session or `GHOSTCHROME_NO_DAEMON=1` overrides it.
+The MCP diagnostics below do not need a browser.
 
 Playwright CLI-compatible command names are tracked in
 [`playwright-cli-parity.md`](playwright-cli-parity.md). That page marks each
@@ -377,6 +376,15 @@ Manage native `alert/confirm/prompt` dialogs.
 ---
 
 ## Browser and session
+
+### `ps` and `gc`
+
+Use `ghostchrome ps` for the local on-demand MCP worker's PID, version,
+RSS in KiB, session count, active requests, last tool completion and reason.
+`ghostchrome gc` collects idle sessions and returns the same JSON with a
+`collected` count. Both use a private control socket without waking a worker.
+They leave stdio clients, named sessions and unrelated Chrome processes alone.
+See [on-demand MCP](mcp.md#on-demand-mcp) for setup and ownership rules.
 
 ### `sessions` (and the `-s` flag)
 

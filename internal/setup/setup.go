@@ -952,6 +952,9 @@ func uniqueSetupPaths(paths []string) []string {
 }
 
 func setupReadClientState(path, client string) (mcpConfigState, error) {
+	if binary, ok := activatedRegistration(path, client); ok {
+		return mcpConfigState{Present: true, Command: binary, Managed: true}, nil
+	}
 	if client == "claude" {
 		_, state, err := jsonMCPState(path)
 		return state, err
@@ -984,6 +987,9 @@ func Install(mode Mode, clients []string, force bool) (*Manifest, error) {
 	paths := PathsForHome(home)
 	var manifest *Manifest
 	err = withSetupLock(paths, func() error {
+		if err := requireDeactivated(paths); err != nil {
+			return err
+		}
 		var err error
 		manifest, err = installSetupMode(mode, clients, force)
 		return err
@@ -1218,6 +1224,9 @@ func Uninstall(yes, purge bool, out, errOut io.Writer) error {
 	}
 	paths := PathsForHome(home)
 	return withSetupLock(paths, func() error {
+		if err := requireDeactivated(paths); err != nil {
+			return err
+		}
 		manifest, err := ReadManifest(paths)
 		if err != nil {
 			return err

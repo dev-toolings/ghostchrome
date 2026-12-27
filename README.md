@@ -148,8 +148,8 @@ bun add -g github:dev-toolings/ghostchrome   # optional: a global `ghostchrome`
 The launcher downloads the release binary for your platform (Linux/macOS,
 amd64/arm64; Windows amd64), verifies it against the release `checksums.txt`
 and caches it under `~/.ghostchrome/releases/<version>/`; later starts skip
-the download. Pin a version with `github:dev-toolings/ghostchrome#v0.11.0` or
-`GHOSTCHROME_VERSION=v0.11.0`. For the container image, see
+the download. Pin a version with `github:dev-toolings/ghostchrome#v0.12.0` or
+`GHOSTCHROME_VERSION=v0.12.0`. For the container image, see
 [`docs/cdp.md`](docs/cdp.md).
 
 For exclusive CLI/MCP setup and global Claude/Codex/Grok skill installation,
@@ -185,7 +185,23 @@ claude mcp list              # or the equivalent Codex/Grok client check
 ### 2. Wire it into your coding agent
 
 In MCP mode, `install.sh --mode mcp` registers Claude, Codex, and Grok
-automatically. The equivalent manual Claude registration is:
+automatically over stdio. On macOS or Linux with a user systemd instance,
+you can share one on-demand worker across agents. Run this for the clients
+you installed, adding `grok` if applicable.
+
+```bash
+ghostchrome-mcp activate --clients claude,codex
+ghostchrome-mcp ps
+```
+
+The OS listens on loopback. The first request starts Ghostchrome. By default
+it exits after 30 seconds of discovery or five minutes after the last tool,
+once active calls and visible pages are clear. Interactive sessions use
+separate temporary profiles. A cold wake starts with no tabs or refs.
+See [on-demand MCP](docs/mcp.md#on-demand-mcp) for requirements, diagnostics
+and how to return to stdio.
+
+For manual stdio registration with Claude, use one of these commands.
 
 ```bash
 claude mcp add ghostchrome -- ~/.ghostchrome/bin/ghostchrome-mcp

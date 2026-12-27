@@ -12,6 +12,10 @@ Start from the narrowest source of truth:
    registrations bind handlers in `internal/runtime/` and `internal/surface/mcp/`.
 4. SDK behavior: inspect `contracts/commands.json` plus SDK tests and client
    wrappers.
+5. On-demand MCP transport: check `cmd/ghostchrome-mcp/activation.go`,
+   `internal/setup/activation_units.go`, `internal/setup/activation_clients.go`,
+   `internal/core/activation/` and `internal/surface/mcp/demand_serve.go`.
+   Keep the stdio default, client permissions and the tool catalog intact.
 
 Keep `internal/surface/cli/` as thin glue. Shared browser behavior belongs
 in `internal/core/engine/`. Keep verified actions, driver semantics, suite

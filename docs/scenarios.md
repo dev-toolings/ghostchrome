@@ -65,7 +65,10 @@ and a fresh context per case. Separate contexts keep their own cookies, local
 storage, tabs and popups. Use one case per account. Contexts still share the
 same underlying application, so give each writer distinct server-side test data.
 
-MCP runs up to four isolated cases concurrently. The JSONL stream is ordered.
+Stdio MCP runs up to four isolated cases concurrently. The
+[on-demand worker](mcp.md#on-demand-mcp) shares five slots across clients
+and starts a second browser for five more only when the first is full.
+The JSONL stream is ordered.
 The pool is created on demand and closed with its owner. MCP also releases
 the browser after its configured idle period. A context is disposed on
 success, failure or cancellation. A cleanup error invalidates a pass.
