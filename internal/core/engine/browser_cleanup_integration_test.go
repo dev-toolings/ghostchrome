@@ -134,6 +134,30 @@ func TestSharedBrowserProtectsOtherUsers(t *testing.T) {
 	check(false)
 }
 
+func TestCloseCreatedTabsCompletesBeforeHandoff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	b, owner := newIsolatedPage(t)
+	b.createdTabs = map[proto.TargetTargetID]bool{owner.TargetID: true}
+	// Keep the target visible briefly after Chrome accepts Target.closeTarget.
+	// A departing guest must not mistake it for another user's live page.
+	owner.MustNavigate("data:text/html,<title>owner</title>").MustWaitLoad()
+	owner.MustEval(`() => addEventListener("pagehide", () => {
+		const until = performance.now() + 150
+		while (performance.now() < until) {}
+	})`)
+	guest := b.browser.MustPage("about:blank")
+	b.closeCreatedTabs()
+	live, err := livePageTargets(b.browser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live[owner.TargetID] || !live[guest.TargetID] {
+		t.Fatalf("after handoff: owner open=%v, guest open=%v", live[owner.TargetID], live[guest.TargetID])
+	}
+}
+
 func TestReacquireDropsClosedTargets(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires Chrome")

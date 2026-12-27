@@ -5,7 +5,17 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-27
+
+### Fixed
+- When MCP clients exit in quick succession, the last client can now quit
+  their dedicated Chrome even if an earlier tab runs a slow pagehide handler.
+  Ghostchrome waits for Chrome to confirm each requested tab closure before
+  handing off the profile. Tabs owned by other clients stay open.
+
 ## [0.9.2] - 2026-12-26
+
+This tag did not publish release assets. Version 0.9.3 includes the fixes below.
 
 ### Fixed
 - MCP snapshots now report network activity from the active tab without

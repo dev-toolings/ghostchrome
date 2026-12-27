@@ -215,8 +215,8 @@ The standalone `ghostchrome-mcp` server has its own lifecycle: it holds one
 Chrome on the persistent `mcp` profile (`GHOSTCHROME_PROFILE`, or a throwaway
 one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists. Several
 servers share one Chrome through the profile's `DevToolsActivePort`. Keep
-automatic tab cleanup scoped to the targets each server created. If the
-launcher exits first, guests keep their live pages. Only the last user can
+tab cleanup scoped to each server's targets. Confirm their destruction
+before handing off to guests (`internal/core/engine/tab_gc.go`). Only the last user can
 quit a dedicated Chrome (`internal/core/engine/profile_share.go` and
 `internal/surface/mcp/server.go`). Keep the MCP snapshot observer limited to
 network metadata. See `docs/mcp.md` for lifecycle and capture behavior.

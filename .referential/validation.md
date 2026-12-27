@@ -84,7 +84,7 @@ Check MCP retention and cleanup with
 With Chrome available, run
 `go test -race -count=1 -run '^(TestSnapshotNetworkRetention|TestAttachedServerReleasesOnlyItsTabs|TestPersistentProfileIsSharedBetweenServers|TestSnapshotStableCancellationUnblocksTabs)$' ./internal/surface/mcp`
 and
-`go test -race -count=1 -run '^(TestNavigateUsesEventHub|TestReacquireDropsClosedTargets)$' ./internal/core/engine`.
+`go test -race -count=1 -run '^(TestNavigateUsesEventHub|TestReacquireDropsClosedTargets|TestCloseCreatedTabsCompletesBeforeHandoff)$' ./internal/core/engine`.
 These checks assert live resource ownership and network contents. Repeat
 the session test on Rod upgrades. `internal/core/engine/rod_state.go` depends
 on the pinned version's private cache keys to evict detached sessions.
