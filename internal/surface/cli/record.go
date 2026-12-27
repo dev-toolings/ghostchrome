@@ -28,14 +28,15 @@ with the agent op format consumed by "ghostchrome agent".
 Emitted op types:
   navigate  {url}
   click     {target, byText?}
-  type      {target, text}          (debounced — one op per field per settle)
+  type      {target, text}          (debounced, one op per field per settle)
   press     {key}                   (Enter, Tab, Escape only)
   select    {target, value}
   scroll_by {dy}                    (only with --include-scrolls)
   hover     {target}                (only with --include-hovers)
 
 Output goes to stdout by default. Use --output to write to a file.
-Stop with Ctrl-C; the file is flushed and closed cleanly.
+Use synthetic data only. Password fields and URL queries are omitted.
+Stop with Ctrl-C to flush and close the file.
 
 Examples:
   ghostchrome record https://example.com --connect=auto
@@ -50,7 +51,7 @@ Examples:
 			if err != nil {
 				exitErr("record: --output", err)
 			}
-			f, err := os.OpenFile(safe, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			f, err := os.OpenFile(safe, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err != nil {
 				exitErr("record: open output", err)
 			}
@@ -74,14 +75,15 @@ Examples:
 		if err := rec.Start(); err != nil {
 			exitErr("record: start", err)
 		}
+		defer rec.Stop()
 
 		if url != "" {
 			if _, err := engine.Navigate(page, url, "load"); err != nil {
-				fmt.Fprintf(os.Stderr, "[record] navigate: %v\n", err)
+				fmt.Fprintln(os.Stderr, "[record] navigation failed")
 			}
 		}
 
-		fmt.Fprintf(os.Stderr, "[record] recording %s — Ctrl-C to stop\n", url)
+		fmt.Fprintln(os.Stderr, "[record] recording, Ctrl-C to stop")
 
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -91,7 +93,7 @@ Examples:
 		case <-sig:
 			fmt.Fprintln(os.Stderr, "[record] interrupted")
 		case <-rec.Done():
-			fmt.Fprintln(os.Stderr, "[record] stopped (browser closed)")
+			fmt.Fprintln(os.Stderr, "[record] stopped")
 		}
 
 		rec.Stop()

@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
+	"github.com/go-rod/rod/lib/utils"
 )
 
 const defaultExtractTimeout = 30 * time.Second
@@ -202,7 +203,9 @@ func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, tim
 		defer p.CancelTimeout()
 	}
 
-	_ = proto.AccessibilityEnable{}.Call(p)
+	// Rod records enabled domains per CDP session and forgets the entry on
+	// disable. Reuse that state across extracts without retaining any nodes.
+	p.EnableDomain(proto.AccessibilityEnable{})
 	var scope *proto.DOMNode
 	var scopeErr error
 	if selector != "" {
@@ -211,7 +214,7 @@ func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, tim
 			// Query only the matching subtree. Older CDP implementations and
 			// pruned wrappers can return no usable nodes. In that case run
 			// the original backend-ID selection on the full tree.
-			query, err := (proto.AccessibilityQueryAXTree{BackendNodeID: scope.BackendNodeID}).Call(p)
+			query, err := readExtractionTree(p, proto.AccessibilityQueryAXTree{BackendNodeID: scope.BackendNodeID})
 			if err == nil && len(query.Nodes) != 0 {
 				if scoped := extractNodes(p, level, query.Nodes, scope); len(scoped.Nodes) != 0 {
 					return scoped, nil
@@ -219,7 +222,7 @@ func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, tim
 			}
 		}
 	}
-	result, err := proto.AccessibilityGetFullAXTree{}.Call(p)
+	result, err := readExtractionTree(p, proto.AccessibilityGetFullAXTree{})
 	if err != nil {
 		// The AX tree read can fail outright on a page stuck mid-hydration
 		// behind an unresolved bot challenge (the Accessibility domain never
@@ -254,9 +257,9 @@ func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, tim
 
 // extractNodes builds the same tree and refs for a scoped query or a full
 // accessibility read. A scoped root can have a parent outside the response.
-func extractNodes(page *rod.Page, level ExtractLevel, nodes []*proto.AccessibilityAXNode, scope *proto.DOMNode) *ExtractionResult {
+func extractNodes(page *rod.Page, level ExtractLevel, nodes []*extractAXNode, scope *proto.DOMNode) *ExtractionResult {
 	out := &ExtractionResult{Refs: make(map[string]ExtractedNode), Stats: ExtractionStats{TotalNodes: len(nodes)}}
-	nodeMap := make(map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode, len(nodes))
+	nodeMap := make(map[proto.AccessibilityAXNodeID]*extractAXNode, len(nodes))
 	var roots []proto.AccessibilityAXNodeID
 	for _, n := range nodes {
 		nodeMap[n.NodeID] = n
@@ -308,19 +311,19 @@ func appendIframesAt(page *rod.Page, scope *proto.DOMNode, level ExtractLevel, n
 	}
 	budget := newEnrichmentBudget()
 	for _, iframe := range iframes {
-		frame, err := framePage(iframe)
+		frame, err := FramePage(iframe)
 		if err != nil {
 			*warnings = append(*warnings, "frame inspection: "+err.Error())
 			continue
 		}
-		_ = proto.AccessibilityEnable{}.Call(frame)
-		result, err := proto.AccessibilityGetFullAXTree{FrameID: frame.FrameID}.Call(frame)
+		frame.EnableDomain(proto.AccessibilityEnable{})
+		result, err := readExtractionTree(frame, proto.AccessibilityGetFullAXTree{FrameID: frame.FrameID})
 		if err != nil {
 			*warnings = append(*warnings, "frame accessibility: "+err.Error())
 			continue
 		}
 		StartFileChooserIntercept(frame)
-		nodeMap := make(map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode, len(result.Nodes))
+		nodeMap := make(map[proto.AccessibilityAXNodeID]*extractAXNode, len(result.Nodes))
 		for _, n := range result.Nodes {
 			nodeMap[n.NodeID] = n
 		}
@@ -384,18 +387,29 @@ func scopeFallbackWarning(err error) string {
 func resolveScope(page *rod.Page, selector string) (*proto.DOMNode, error) {
 	lookup := page.Timeout(selectorResolveTimeout)
 	defer lookup.CancelTimeout()
-	el, err := lookup.Element(selector)
-	if err != nil || el == nil {
+	// No Element wrapper is needed to describe a node. Rod's helper and
+	// context discovery would retain extra remote objects on every lookup.
+	// A missing element is retryable, an invalid selector is not.
+	find := rod.Eval(`s => { try { return document.querySelector(s) } catch { return false } }`, selector).ByObject()
+	var node *proto.RuntimeRemoteObject
+	err := utils.Retry(lookup.GetContext(), rod.DefaultSleeper(), func() (bool, error) {
+		var err error
+		node, err = lookup.Evaluate(find)
+		return err != nil || node == nil || node.Subtype != proto.RuntimeRemoteObjectSubtypeNull, err
+	})
+	if node != nil && node.ObjectID != "" {
+		defer releaseObject(page, node)
+	}
+	if err != nil || node == nil || node.Subtype != proto.RuntimeRemoteObjectSubtypeNode {
 		return nil, fmt.Errorf("selector %q %w", selector, ErrSelectorNoMatch)
 	}
-	defer releaseElement(el)
-	describe := el.Context(page.GetContext()).Timeout(selectorResolveTimeout)
+	describe := page.Timeout(selectorResolveTimeout)
 	defer describe.CancelTimeout()
-	desc, err := describe.Describe(-1, true)
+	desc, err := (proto.DOMDescribeNode{ObjectID: node.ObjectID, Depth: new(-1), Pierce: true}).Call(describe)
 	if err != nil {
 		return nil, fmt.Errorf("selector %q: describe element: %w", selector, err)
 	}
-	return desc, nil
+	return desc.Node, nil
 }
 
 // collectBackendNodeIDs walks a described DOM subtree and records every
@@ -417,8 +431,8 @@ func collectBackendNodeIDs(node *proto.DOMNode, out map[proto.DOMBackendNodeID]b
 // accessibility ancestor. Those roots are where tree building starts, so the
 // caller gets the subtree and nothing above it.
 func scopeRootsForBackends(
-	axNodes []*proto.AccessibilityAXNode,
-	nodeMap map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode,
+	axNodes []*extractAXNode,
+	nodeMap map[proto.AccessibilityAXNodeID]*extractAXNode,
 	backends map[proto.DOMBackendNodeID]bool,
 ) []proto.AccessibilityAXNodeID {
 	inScope := make(map[proto.AccessibilityAXNodeID]bool)
@@ -445,9 +459,9 @@ func scopeRootsForBackends(
 // It is cycle-safe: a malformed parent chain stops the walk instead of
 // spinning.
 func hasScopedAncestor(
-	nodeMap map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode,
+	nodeMap map[proto.AccessibilityAXNodeID]*extractAXNode,
 	inScope map[proto.AccessibilityAXNodeID]bool,
-	node *proto.AccessibilityAXNode,
+	node *extractAXNode,
 ) bool {
 	seen := map[proto.AccessibilityAXNodeID]bool{node.NodeID: true}
 	for parentID := node.ParentID; parentID != "" && !seen[parentID]; {
@@ -467,7 +481,7 @@ func hasScopedAncestor(
 // buildTree recursively builds ExtractedNode tree from the flat AX node map.
 func buildTree(
 	page *rod.Page,
-	nodeMap map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode,
+	nodeMap map[proto.AccessibilityAXNodeID]*extractAXNode,
 	nodeID proto.AccessibilityAXNodeID,
 	level ExtractLevel,
 	refCounter *int,
@@ -489,8 +503,8 @@ func buildTree(
 		return result
 	}
 
-	role := axValueStr(axNode.Role)
-	name := axValueStr(axNode.Name)
+	role := axText(axNode.Role.Value)
+	name := axText(axNode.Name.Value)
 
 	// Apply level filter.
 	if !shouldInclude(role, name, level) {
@@ -505,36 +519,27 @@ func buildTree(
 	node := ExtractedNode{
 		Role:          role,
 		Name:          name,
+		Value:         axText(axNode.Value.Value),
 		BackendNodeID: axNode.BackendDOMNodeID,
-	}
-
-	// Extract value.
-	if axNode.Value != nil {
-		node.Value = axValueStr(axNode.Value)
 	}
 
 	// Extract properties.
 	for _, prop := range axNode.Properties {
+		if prop.Value == nil {
+			continue
+		}
 		switch prop.Name {
 		case proto.AccessibilityAXPropertyNameLevel:
-			if prop.Value != nil {
-				if v, ok := prop.Value.Value.Val().(float64); ok {
-					node.Level = int(v)
-				}
+			if v, ok := prop.Value.Value.(float64); ok {
+				node.Level = int(v)
 			}
 		case proto.AccessibilityAXPropertyNameChecked:
-			if prop.Value != nil {
-				val := axValueStr(prop.Value) == "true"
-				node.Checked = &val
-			}
+			val := axText(prop.Value.Value) == "true"
+			node.Checked = &val
 		case proto.AccessibilityAXPropertyNameDisabled:
-			if prop.Value != nil {
-				node.Disabled = axValueStr(prop.Value) == "true"
-			}
+			node.Disabled = axText(prop.Value.Value) == "true"
 		case proto.AccessibilityAXPropertyNameURL:
-			if prop.Value != nil {
-				node.Href = axValueStr(prop.Value)
-			}
+			node.Href = axText(prop.Value.Value)
 		}
 	}
 
@@ -604,7 +609,10 @@ func axValueStr(v *proto.AccessibilityAXValue) string {
 	if v == nil {
 		return ""
 	}
-	raw := v.Value.Val()
+	return axText(v.Value.Val())
+}
+
+func axText(raw any) string {
 	if raw == nil {
 		return ""
 	}

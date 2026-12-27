@@ -2,15 +2,131 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 )
 
-// A ref lookup creates a CDP remote object. Release it even when the action
-// failed or the request was canceled, without extending the action deadline.
-func releaseElement(el *rod.Element) {
+type elementGroupKey struct{}
+type elementGroup struct {
+	name    string
+	owner   proto.RuntimeRemoteObjectID
+	frames  []*rod.Element
+	query   atomic.Bool
+	mu      sync.Mutex
+	members map[proto.RuntimeRemoteObjectID]bool
+}
+
+// Group only the explicit selector query and lazy frame document handles.
+// In particular, never put Rod's shared page window into an action group.
+type objectGroupClient struct{ rod.CDPClient }
+type frameGroupKey struct{}
+
+func (c objectGroupClient) Call(ctx context.Context, session, method string, params any) ([]byte, error) {
+	if node, ok := params.(proto.DOMResolveNode); ok && node.ObjectGroup == "" {
+		if name, ok := ctx.Value(frameGroupKey{}).(string); ok {
+			node.ObjectGroup = name
+			params = node
+		}
+	}
+	if call, ok := params.(proto.RuntimeCallFunctionOn); ok && !call.ReturnByValue && call.ObjectGroup == "" && len(call.Arguments) > 0 {
+		if g, ok := ctx.Value(elementGroupKey{}).(*elementGroup); ok && g.query.Swap(false) {
+			call.ObjectGroup = g.name
+			params = call
+		}
+	}
+	return c.CDPClient.Call(ctx, session, method, params)
+}
+
+// Rod obtains the individual nodes with Runtime.getProperties, whose
+// results inherit the temporary array's object group. Keep that group
+// until all returned elements have been released, including hidden ones.
+func queryElements(page *rod.Page, query *rod.EvalOptions) (rod.Elements, error) {
+	g := &elementGroup{name: "ghostchrome-" + rand.Text()}
+	g.query.Store(true)
+	src := page.Context(context.WithValue(page.GetContext(), elementGroupKey{}, g))
+	els, err := src.ElementsByJS(query)
+	if err != nil || len(els) == 0 {
+		releaseGroup(page, g.name)
+		return nil, err
+	}
+	if len(els) == 1 {
+		g.owner = els[0].Object.ObjectID
+	} else {
+		g.members = make(map[proto.RuntimeRemoteObjectID]bool, len(els))
+		for _, el := range els {
+			g.members[el.Object.ObjectID] = true
+		}
+	}
+	return els, nil
+}
+
+func (g *elementGroup) last(id proto.RuntimeRemoteObjectID) bool {
+	if g.members == nil {
+		return g.owner == id
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.members[id] {
+		return false
+	}
+	delete(g.members, id)
+	return len(g.members) == 0
+}
+
+// ElementFromObject also looks up the node's window. CDP automatically
+// groups that result with its receiver. Give each resolution a separate
+// group, even when two actions are resolving the same backend node.
+func elementFromBackend(page *rod.Page, id proto.DOMBackendNodeID) (*rod.Element, error) {
+	group := &elementGroup{name: "ghostchrome-" + rand.Text()}
+	defer func() {
+		if group.owner == "" {
+			releaseGroup(page, group.name)
+		}
+	}()
+	node, err := (proto.DOMResolveNode{BackendNodeID: id, ObjectGroup: group.name}).Call(page)
+	if err != nil {
+		return nil, err
+	}
+	src := page.Context(context.WithValue(page.GetContext(), elementGroupKey{}, group))
+	el, err := src.ElementFromObject(node.Object)
+	if err != nil {
+		return nil, err
+	}
+	// Match Rod's ElementFromNode behavior for accessibility text nodes.
+	if node.Object.ClassName == "Text" {
+		el, err = el.Parent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	group.owner = el.Object.ObjectID
+	return el, nil
+}
+
+func releaseGroup(page *rod.Page, name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(page.GetContext()), 250*time.Millisecond)
+	defer cancel()
+	_ = (proto.RuntimeReleaseObjectGroup{ObjectGroup: name}).Call(page.Context(ctx))
+}
+
+// ReleaseElement frees a resolved element even on cancellation.
+// A derived element can share the page context but must never release
+// the original owner's group.
+func ReleaseElement(el *rod.Element) {
+	if el == nil {
+		return
+	}
+	group, _ := el.Page().GetContext().Value(elementGroupKey{}).(*elementGroup)
+	if group != nil && group.last(el.Object.ObjectID) {
+		releaseGroup(el.Page(), group.name)
+		releaseFrameElements(group.frames)
+		return
+	}
 	releaseObject(el.Page(), el.Object)
 }
 

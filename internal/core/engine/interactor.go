@@ -21,8 +21,9 @@ var ErrStaleRef = errors.New("stale ref: snapshot is missing or no longer matche
 
 func parseRef(ref string) (string, error) {
 	trimmed := strings.TrimPrefix(InternalRef(ref), "@")
-	idx, err := strconv.Atoi(trimmed)
-	if err != nil || idx < 1 {
+	number, suffix, bound := strings.Cut(trimmed, "~")
+	idx, err := strconv.Atoi(number)
+	if err != nil || idx < 1 || (bound && (len(suffix) != 12 || strings.ContainsAny(suffix, " ~\r\n\t"))) {
 		return "", fmt.Errorf("invalid ref %q: must be @N where N >= 1", ref)
 	}
 	return "@" + trimmed, nil
@@ -153,22 +154,22 @@ func SetCheckedRef(page *rod.Page, ref string, checked bool, snapshot *PageSnaps
 	})
 }
 
-// HasSelector reports whether at least one element matches selector.
-// It is a non-throwing alternative to page.Element used by polling loops.
+// HasSelector is one non-blocking probe. The loop polling several different
+// conditions owns the deadline. Do not retain an element for a boolean.
 func HasSelector(page *rod.Page, selector string) bool {
-	_, err := page.Element(selector)
-	return err == nil
+	result, err := page.Eval(`s => { try { return !!document.querySelector(s) } catch { return false } }`, selector)
+	return err == nil && result.Value.Bool()
 }
 
 // CountSelector returns the number of elements matching selector. Errors are
 // swallowed and reported as 0 so the polling caller can distinguish
 // "not-yet-rendered" from "match count below threshold".
 func CountSelector(page *rod.Page, selector string) int {
-	elements, err := page.Elements(selector)
+	result, err := page.Eval(`s => { try { return document.querySelectorAll(s).length } catch { return 0 } }`, selector)
 	if err != nil {
 		return 0
 	}
-	return len(elements)
+	return result.Value.Int()
 }
 
 // ScrollToRef scrolls the element at the given ref into view without
@@ -178,6 +179,7 @@ func ScrollToRef(page *rod.Page, ref string, snapshot *PageSnapshot) error {
 	if err != nil {
 		return err
 	}
+	defer ReleaseElement(el)
 	if err := el.ScrollIntoView(); err != nil {
 		return fmt.Errorf("scroll into view: %w", err)
 	}
@@ -243,6 +245,7 @@ func UploadRef(page *rod.Page, ref string, selector string, files []string, snap
 		if err != nil {
 			return fmt.Errorf("selector %q: %w", selector, err)
 		}
+		defer ReleaseElement(el)
 	case ref != "":
 		return withSemanticRetry(page, ref, snapshot, func(el *rod.Element) error {
 			if err := el.SetFiles(files); err != nil {
@@ -414,6 +417,7 @@ func takeScreenshotImpl(page *rod.Page, fullPage bool, elementRef string, format
 		if err != nil {
 			return nil, err
 		}
+		defer ReleaseElement(el)
 		// Element screenshots only support PNG via Rod's helper. Fall back
 		// to a manual capture for WebP/JPEG.
 		if fmtChoice == proto.PageCaptureScreenshotFormatPng {
@@ -507,6 +511,7 @@ func EvalJS(page *rod.Page, expr string, elementRef string, snapshot *PageSnapsh
 		if err != nil {
 			return "", err
 		}
+		defer ReleaseElement(el)
 		wrapped := fmt.Sprintf("function(){ return %s }", expr)
 		res, err := el.Eval(wrapped)
 		if err != nil {
@@ -670,8 +675,8 @@ func pressKeyMayNavigate(key string) bool {
 // WaitForSelector waits for a CSS selector to appear in the DOM.
 func WaitForSelector(page *rod.Page, selector string, timeoutSec int) error {
 	p := page.Timeout(time.Duration(timeoutSec) * time.Second)
-	_, err := p.Element(selector)
-	if err != nil {
+	defer p.CancelTimeout()
+	if err := p.Wait(rod.Eval(`s => !!document.querySelector(s)`, selector)); err != nil {
 		return fmt.Errorf("timeout waiting for %q after %ds", selector, timeoutSec)
 	}
 	return nil

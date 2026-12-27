@@ -106,19 +106,25 @@ func WaitForText(page *rod.Page, needle string, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	deadline := time.Now().Add(timeout)
-	interval := 100 * time.Millisecond
+	p := page.Timeout(timeout)
+	defer p.CancelTimeout()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
 	for {
-		body, err := page.Element("body")
-		if err == nil && body != nil {
-			if pageText, err := body.Text(); err == nil && strings.Contains(pageText, needle) {
-				return nil
+		// Check in the renderer. Only the boolean crosses CDP, never a body
+		// handle or the entire visible text of the document.
+		result, err := p.Eval(`s => !!document.body?.innerText?.includes(s)`, needle)
+		if err == nil && result.Value.Bool() {
+			return nil
+		}
+		select {
+		case <-p.GetContext().Done():
+			if err := page.GetContext().Err(); err != nil {
+				return err
 			}
-		}
-		if !time.Now().Before(deadline) {
 			return fmt.Errorf("wait for text %q timed out after %s", needle, timeout)
+		case <-tick.C:
 		}
-		time.Sleep(interval)
 	}
 }
 
@@ -206,7 +212,9 @@ func WaitForAgent(page *rod.Page, b *Browser, snapshot *PageSnapshot, spec WaitS
 		if snap == nil && b != nil {
 			snap = b.Snapshot(page)
 		}
-		if _, err := WaitForTarget(page, target, snap, state, timeout); err != nil {
+		el, err := WaitForTarget(page, target, snap, state, timeout)
+		ReleaseElement(el)
+		if err != nil {
 			return nil, fmt.Errorf("wait %q: %w", target, err)
 		}
 	}

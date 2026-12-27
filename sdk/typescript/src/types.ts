@@ -71,6 +71,7 @@ export type OpName =
   | "scroll_by"
   | "scroll_to"
   | "eval"
+  | "scenario"
   | "screenshot"
   | "wait"
   | "errors"
@@ -103,6 +104,8 @@ export interface ExtractArgs {
   level?: "skeleton" | "content" | "full";
   /** Optional CSS selector to scope extraction */
   selector?: string;
+  /** Scope returned refs to this extraction and the original backend node. */
+  bound_refs?: boolean;
 }
 
 /** click */
@@ -200,6 +203,48 @@ export interface EvalArgs {
   expr: string;
   /** Optional @ref to bind as `this` */
   ref?: string;
+}
+
+export type ScenarioCheck =
+  | { kind: "text" | "exact_text"; target?: string; value: string }
+  | { kind: "url" | "title"; value: string }
+  | { kind: "count" | "value"; target: string; value: string }
+  | { kind: "visible" | "hidden" | "enabled" | "checked"; target: string }
+  | { kind: "response"; method: string; path: string; status: number }
+  | { kind: "requests"; method: string; path: string; value: string }
+  | { kind: "no_console_errors" };
+
+export type ScenarioStep = { timeout_ms?: number; expect?: ScenarioCheck } & (
+  | { op: "navigate"; url: string }
+  | { op: "click" | "hover" | "frame"; target: string }
+  | { op: "popup" | "opener" | "top" }
+  | { op: "fill" | "select" | "upload"; target: string; value: string }
+  | { op: "press"; value: "Enter" | "Tab" | "Space" | "Escape" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" }
+  | { op: "expect"; expect: ScenarioCheck }
+);
+
+export interface ScenarioArgs {
+  steps: ScenarioStep[];
+  current?: boolean;
+  timeout_ms?: number;
+}
+
+export interface ScenarioReport {
+  passed: boolean;
+  code?: string;
+  hint?: string;
+  duration_ms: number;
+  steps: Array<{
+    op: ScenarioStep["op"];
+    state: "sent" | "not_sent" | "verified" | "unknown" | "failed";
+    check?: ScenarioCheck["kind"];
+    expected?: string;
+    observed?: string;
+    duration_ms: number;
+  }>;
+  evidence?: Array<{ kind: "response" | "console_error"; step: number; status?: number }>;
+  dom?: Array<{ tag: string; box: [number, number, number, number]; disabled?: boolean; matched?: boolean }>;
+  cleanup_failed?: boolean;
 }
 
 /** screenshot */

@@ -50,6 +50,7 @@ ghostchrome/
 |   |   +-- ai/              LLM tool adapter
 |   +-- runtime/             Shared operation dispatch and handlers
 |   +-- core/                Browser engine and supporting packages
+|   |   +-- scenario/        Verified actions, isolated contexts and suite execution
 |   +-- ops/                 Operation catalog and generators
 |   +-- setup/               Installation, skills, and diagnostics
 |   +-- compat/playwright/   Playwright CLI configuration contract
@@ -86,15 +87,25 @@ ghostchrome/
 - `internal/core/engine/` owns browser lifecycle, navigation, extraction,
   interaction, and observation through Rod and CDP. Key files include
   `browser.go`, `navigator.go`, `extractor.go`, `interactor.go`,
-  `errors.go`, `preview.go`, and `stealth.go`.
+  `errors.go`, `preview.go`, and `stealth.go`. `extraction_tree.go` limits
+  snapshot decoding to the AX fields verified by `TestAXProjectionBudget`.
+  Keep scoped lookups and polling within the call and remote handle budgets
+  in `performance_test.go`.
 - `internal/core/engine/frames.go` discovers frame owners through DOM and shadow
   roots and routes out-of-process frames to their own CDP sessions. Extraction
   and ref resolution share this routing; scoped snapshots include descendant
   frames without expanding to unrelated page content. Scoped AX queries use
   the full tree as a fallback. `action_watch.go` scopes observation to one
-  action and `mutation.go` owns the post-action snapshot and ref table.
+  action and owns the CDP object groups for refs, locators and frames.
+  Call `engine.ReleaseElement` on each returned handle, including discarded
+  matches. `mutation.go` owns the post-action snapshot and ref table.
   `pointer_target.go` checks stability, scrolls and releases the temporary
   hit-test node before dispatching native input.
+- `internal/core/scenario/` owns validated steps, checks, test browser
+  leases, bounded diagnostics and optional WebDriver/BiDi sessions. The CLI
+  `test` command handles suite input, selection, recording import and reports.
+  MCP and JSONL bind `scenario` in their respective `scenario.go` handlers.
+  Follow `docs/scenarios.md` for input, isolation and failure semantics.
 - Supporting core packages are `antibot`, `artifact`, `coretest`,
   `dashboard`, `feedback`, `inspect`, `interact`, `media`, `overlay`,
   `pagesetup`, `policy`, `provider`, `proxy`, `sites`, `storage`,
@@ -166,7 +177,9 @@ Documentation-only changes require path and diff checks, not a full test run.
 manual dispatch; feature branches get no CI run, so validate them
 locally. It checks the Linux build with race detection, lint, the
 10,000-operation browser loop, CDP call counts, event history allocations,
-snapshot sizes, Linux integration tests, Windows smoke tests,
+snapshot sizes, Linux integration tests, loopback scenarios and injected
+faults, independent order counts, MCP cancellation with an active peer,
+Windows smoke tests,
 both SDKs, the GitHub launcher on Linux and Windows, and the
 `tools/deploy/chrome` image (CLI, MCP and host-attached CDP modes, a
 `healthy` status in every mode, and the `tools/benchmark/cdp_modes.py`
@@ -229,7 +242,12 @@ network metadata. MCP `snapshot` supports optional `compact: true` for inline
 refs and failed requests only. Keep the default and JSONL responses intact.
 See `docs/mcp.md` for lifecycle and capture behavior.
 
-When designing new commands, flags, or SDK call paths, assume the implicit daemon is
+The `test` runner and isolated `scenario` calls deliberately use a dedicated
+lazy test browser. Never pass an interactive profile or attach URL to that
+pool. Only explicit `current:true` may use an existing page. Keep network
+and console checks opt-in. Unsupported drivers must fail before dispatch.
+
+When designing new interactive commands, flags, or SDK call paths, assume the implicit daemon is
 the default execution context. `--connect=auto`, explicit `--connect ws://...`, and
 `-s <name>` are overrides for advanced use cases. Cold spawn is a documented escape
 hatch only (via `GHOSTCHROME_NO_DAEMON=1`).

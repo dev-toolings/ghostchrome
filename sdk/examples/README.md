@@ -3,8 +3,18 @@
 Runnable end-to-end examples driving the local `ghostchrome` binary through the
 TypeScript and Python SDKs.
 
-Each example **attaches to an already-running Chrome** via `--connect=auto`
-(the project's preferred runtime policy: never cold-spawn). Start one first:
+The [TypeScript](typescript/scenario.ts) and [Python](python/scenario.py)
+order examples run in fresh contexts. Run them with a temporary local
+fixture from the repository root.
+
+```bash
+go build -o .local/bin/ghostchrome ./cmd/ghostchrome
+go build -o .local/bin/ghostchrome-mcp ./cmd/ghostchrome-mcp
+python3 tools/benchmark/scenario_clients.py --binary .local/bin/ghostchrome --mcp .local/bin/ghostchrome-mcp
+```
+
+The Chronovet examples attach to an already running Chrome via `--connect=auto`.
+Start one first.
 
 ```bash
 google-chrome --headless=new --remote-debugging-port=9222 \
@@ -14,7 +24,7 @@ google-chrome --headless=new --remote-debugging-port=9222 \
 Build the binary from the repo root:
 
 ```bash
-go build -o .local/bin/ghostchrome .
+go build -o .local/bin/ghostchrome ./cmd/ghostchrome
 ```
 
 ## TypeScript

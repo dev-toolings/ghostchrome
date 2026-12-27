@@ -308,22 +308,25 @@ func writeSessionState(path string, state *sessionState) error {
 }
 
 func snapshotFromResult(page *rod.Page, result *ExtractionResult) (*PageSnapshot, error) {
-	info, err := page.Info()
-	if err != nil {
-		return nil, err
+	return snapshotFromInfo(page, result, nil)
+}
+
+func snapshotFromInfo(page *rod.Page, result *ExtractionResult, info *proto.TargetTargetInfo) (*PageSnapshot, error) {
+	if info == nil || info.TargetID != page.TargetID {
+		var err error
+		info, err = InspectionInfo(page)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	snapshot := &PageSnapshot{
 		TargetID:         string(page.TargetID),
-		Refs:             map[string]RefSnapshot{},
+		URL:              info.URL,
+		Title:            info.Title,
+		Refs:             assignRefSnapshots(result.Refs),
 		CachedExtraction: result,
 	}
-	if info != nil {
-		snapshot.URL = info.URL
-		snapshot.Title = info.Title
-	}
-
-	snapshot.Refs = assignRefSnapshots(result.Refs)
 	return snapshot, nil
 }
 
@@ -337,6 +340,7 @@ func SnapshotRefNum(ref string) (int, bool) {
 }
 
 func snapshotRefNum(ref string) (int, bool) {
+	ref, _, _ = strings.Cut(ref, "~")
 	n, err := strconv.Atoi(strings.TrimPrefix(ref, "@"))
 	return n, err == nil
 }

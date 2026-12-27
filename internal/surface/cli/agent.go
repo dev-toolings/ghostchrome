@@ -2,14 +2,18 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/dev-toolings/ghostchrome/internal/core/engine"
 	"github.com/dev-toolings/ghostchrome/internal/core/feedback"
+	"github.com/dev-toolings/ghostchrome/internal/core/scenario"
 	"github.com/dev-toolings/ghostchrome/internal/runtime"
 	"github.com/spf13/cobra"
 )
@@ -60,6 +64,7 @@ Supported ops:
   eval        {expr, ref?}
   screenshot  {full_page?, ref?, quality?}   returns base64 PNG/JPEG
   wait        {selector?, ref?, ms?}
+  scenario    {steps, current?, timeout_ms?} verified actions, isolated by default
   tabs        {action?, index?, url?}        list|switch|close|new
   dialog      {action?, text?}               accept|dismiss (auto-handles JS dialogs)
   errors                                     console + network errors
@@ -91,6 +96,7 @@ func agentRuntimeConfig() runtime.Config {
 		// flagSession holds at that point, not at construction time.
 		SessionName:       func() string { return flagSession },
 		BrowserOpts:       agentBrowserOpts,
+		ScenarioProxy:     flagProxy,
 		ResolveOutputPath: validateOutputPath,
 		Stealth:           flagStealth,
 		Observe:           flagObserve,
@@ -132,8 +138,19 @@ func runAgentLoop() {
 			continue
 		}
 
-		result, obs, obsEvents, err := sess.RunOp(req.Op, req.Args)
-		if flagSession != "" {
+		ctx := context.Background()
+		var stop context.CancelFunc
+		if req.Op == "scenario" {
+			// A pipe with EOF may still expect a response. Only explicit signals
+			// interrupt a JSONL scenario, then return the verdict before shutdown.
+			ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		}
+		result, obs, obsEvents, err := sess.RunOpContext(ctx, req.Op, req.Args)
+		interrupted := ctx.Err() != nil
+		if stop != nil {
+			stop()
+		}
+		if flagSession != "" && req.Op != "scenario" {
 			engine.TouchSessionLease(flagSession)
 		}
 		// Mirror observer events to the --observe-out sidecar when configured.
@@ -146,14 +163,24 @@ func runAgentLoop() {
 				resp.Events = obsEvents
 			}
 			out.write(resp)
+			if interrupted {
+				return
+			}
 			continue
 		}
 		resp := agentResponse{ID: req.ID, OK: true, Result: result, Observation: obs}
+		if report, ok := result.(scenario.Report); ok && !report.Passed {
+			// Preserve the diagnostic report, but never let a failed assertion
+			// look successful or suggest resending a potentially committed action.
+			resp.OK = false
+			resp.ErrorCode = "scenario_failed"
+			resp.Error = "scenario failed: " + report.Code
+		}
 		if len(obsEvents) > 0 {
 			resp.Events = obsEvents
 		}
 		out.write(resp)
-		if req.Op == "close" {
+		if req.Op == "close" || interrupted {
 			return
 		}
 	}

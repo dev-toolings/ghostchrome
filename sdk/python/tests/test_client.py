@@ -7,6 +7,7 @@ Verifies: id correlation, correct op/args emitted, result parsing.
 import unittest
 
 from ghostchrome.client import Ghostchrome
+from ghostchrome import ScenarioError
 from ghostchrome.transport import TransportError
 from ghostchrome.types import (
     BackForwardResult,
@@ -29,6 +30,29 @@ def make_client(*responses):
     """Return a Ghostchrome backed by a FakeTransport with given response dicts."""
     transport = FakeTransport(responses=list(responses))
     return Ghostchrome(transport=transport), transport
+
+
+class TestScenario(unittest.TestCase):
+    def test_verdict_and_arguments(self):
+        steps = [{"op": "navigate", "url": "https://example.test",
+                  "expect": {"kind": "title", "value": "Hello"}}]
+        client, transport = make_client({"ok": True, "result": {
+            "passed": True, "duration_ms": 52, "steps": [
+                {"op": "navigate", "state": "verified", "check": "title", "duration_ms": 9}]}})
+        result, obs = client.scenario(steps)
+        self.assertIsNone(obs)
+        self.assertEqual(result.steps[0].state, "verified")
+        self.assertEqual(transport.calls[0][:2], ("scenario", {"steps": steps}))
+
+    def test_failed_response_not_retried(self):
+        client, transport = make_client({"ok": False, "error_code": "scenario_failed",
+            "result": {"passed": False, "duration_ms": 200, "code": "timeout",
+                       "steps": [{"op": "click", "state": "unknown", "duration_ms": 200}]}})
+        with self.assertRaises(ScenarioError) as failure:
+            client.scenario([{"op": "click", "target": "button",
+                              "expect": {"kind": "text", "value": "Saved"}}], current=True)
+        self.assertEqual(failure.exception.report.steps[0].state, "unknown")
+        self.assertEqual(len(transport.calls), 1)
 
 
 class TestNavigate(unittest.TestCase):
@@ -118,6 +142,15 @@ class TestIdCorrelation(unittest.TestCase):
 
 
 class TestExtract(unittest.TestCase):
+    def test_extract_keeps_bound_refs(self):
+        ref = "@1~ABCDEFGHJKLM"
+        client, transport = make_client({"ok": True, "result": {
+            "nodes": [], "refs": {ref: {"ref": ref, "role": "button", "name": "Buy"}},
+        }})
+        result, _ = client.extract(bound_refs=True)
+        self.assertEqual(transport.calls[0][:2], ("extract", {"bound_refs": True}))
+        self.assertEqual(list(result.refs), [ref])
+
     def test_extract_default_args(self):
         client, transport = make_client({
             "id": "x",

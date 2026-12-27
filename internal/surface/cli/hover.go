@@ -46,15 +46,18 @@ Examples:
 
 		if hoverLocator.Any() {
 			el, err := engine.WaitForLocator(page, hoverLocator.ToLocator(), waitState, waitTimeout)
-			if err != nil {
-				exitErr("hover", err)
+			if err == nil {
+				err = engine.HoverElement(page, el)
 			}
-			if err := engine.HoverElement(page, el); err != nil {
+			engine.ReleaseElement(el)
+			if err != nil {
 				exitErr("hover", err)
 			}
 		} else {
 			if waitTimeout > 0 {
-				if _, err := engine.WaitForTarget(page, ref, snapshot, waitState, waitTimeout); err != nil {
+				el, err := engine.WaitForTarget(page, ref, snapshot, waitState, waitTimeout)
+				engine.ReleaseElement(el)
+				if err != nil {
 					exitIfStaleRef(err, "hover")
 					exitErr("hover", err)
 				}

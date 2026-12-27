@@ -31,6 +31,8 @@ import type {
   ScrollByArgs,
   ScrollToArgs,
   EvalArgs,
+  ScenarioArgs,
+  ScenarioReport,
   ScreenshotArgs,
   WaitArgs,
   TabsArgs,
@@ -289,6 +291,11 @@ export class Ghostchrome {
   /** screenshot — capture the current viewport (or element) as a PNG/JPEG image. */
   async screenshot(opts?: ScreenshotArgs): Promise<OpOutcome<ScreenshotResult>> {
     return this.op<ScreenshotArgs, ScreenshotResult>("screenshot", opts);
+  }
+
+  /** Run once. On failure GhostchromeError.response.result holds the report. */
+  async scenario(args: ScenarioArgs): Promise<OpOutcome<ScenarioReport>> {
+    return this.op<ScenarioArgs, ScenarioReport>("scenario", args);
   }
 
   // -------------------------------------------------------------------------

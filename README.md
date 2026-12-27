@@ -58,7 +58,8 @@ What you get:
 - **Transparent daemon**: every command auto-spawns a persistent background Chrome on first use (no `serve`, no `--connect`, zero config). Just run `ghostchrome goto <url>` and it works.
 - **CDP-native**: built on [Rod](https://github.com/go-rod/rod), so iframe handling, stealth patches, and event capture work out of the box.
 - **Single ~19 MB binary**: no Node.js, no `npm install`, no Playwright browsers download.
-- **Three ways to drive it**: the CLI, an MCP server (20 tools, drop-in for `@playwright/mcp`), or typed Python / TypeScript SDKs over the persistent JSONL `agent` loop.
+- **Three ways to drive it**. Use the CLI, the 21-tool MCP server or typed Python and TypeScript SDKs over the persistent JSONL `agent` loop.
+- **[Verified scenarios](docs/scenarios.md)**. Send a sequence with explicit checks in one tool call. Replay it in CI with fresh contexts, JSON results and JUnit reports.
 
 ---
 
@@ -147,8 +148,8 @@ bun add -g github:dev-toolings/ghostchrome   # optional: a global `ghostchrome`
 The launcher downloads the release binary for your platform (Linux/macOS,
 amd64/arm64; Windows amd64), verifies it against the release `checksums.txt`
 and caches it under `~/.ghostchrome/releases/<version>/`; later starts skip
-the download. Pin a version with `github:dev-toolings/ghostchrome#v0.10.0` or
-`GHOSTCHROME_VERSION=v0.10.0`. For the container image, see
+the download. Pin a version with `github:dev-toolings/ghostchrome#v0.11.0` or
+`GHOSTCHROME_VERSION=v0.11.0`. For the container image, see
 [`docs/cdp.md`](docs/cdp.md).
 
 For exclusive CLI/MCP setup and global Claude/Codex/Grok skill installation,
@@ -278,6 +279,30 @@ responsive audit across several commands trustworthy. Clear it with `ghostchrome
 > attached to yourself is never re-emulated on attach: keep such a flow in one process
 > (`ghostchrome batch`).
 
+### Replay a verified scenario
+
+Use an HTTP fixture you control. The last step must have an expectation.
+Save the following as `suite.json` and replace the example URL.
+
+```json
+{
+  "name": "save a draft",
+  "steps": [
+    {"op": "navigate", "url": "https://app.example.test/draft"},
+    {"op": "fill", "target": "testid=note", "value": "Fixture"},
+    {"op": "click", "target": "testid=save", "expect": {"kind": "text", "target": "#status", "value": "Saved"}}
+  ]
+}
+```
+
+```bash
+ghostchrome test suite.json --json --junit result.xml
+```
+
+The runner sends each action once. It waits for the expected state and exits
+with a failure on the first failed step in each case. See the [scenario
+guide](docs/scenarios.md) for recording, isolation and supported drivers.
+
 ### Debug a page
 
 ```bash
@@ -342,7 +367,7 @@ startup can change the result. See the [full benchmark report](tools/benchmark/r
 | Daemon | transparent (auto) | requires `open` first | n/a | n/a | n/a |
 | CLI inspection payload | **1×** | **1.88× larger** (measured) | n/a | n/a | n/a |
 | MCP inspection payload | **2.05× larger** (current structured JSON) | **1×** (file-backed YAML) | n/a | n/a | n/a |
-| Multi-browser | Chrome only | Chrome / FF / WebKit | Chrome / FF / WebKit | Chrome / FF | Chrome only |
+| Multi-browser | Chromium, optional Firefox and WebKitGTK for `test` | Chrome / FF / WebKit | Chrome / FF / WebKit | Chrome / FF | Chrome only |
 | Refs for click/type | `@1`, `@2` | `e1`, `e2` | CSS / XPath | CSS / XPath | CSS / XPath |
 | Stealth | built-in patches | none | external plugin | external plugin | manual |
 | Snapshot caching | yes (by URL) | yes (in-process) | n/a | n/a | n/a |
@@ -352,10 +377,9 @@ startup can change the result. See the [full benchmark report](tools/benchmark/r
 
 - **ghostchrome**: you're piloting Chrome from an LLM agent and want a single
   binary, a zero-config daemon, compact CLI output, and low warm-call latency.
-  For MCP, choose it for the smaller tool surface and speed:not because the
-  current structured snapshot is smaller.
+  The scenario runner also supports unattended checks on a controlled fixture.
 - **playwright-cli**: you need WebKit / Firefox, Playwright Trace Viewer, or `run-code` (arbitrary Playwright API execution).
-- **Playwright (raw)**: you're writing E2E test suites, not driving an agent.
+- **Playwright (raw)** fits suites that import Playwright APIs or depend on its browser builds and Trace Viewer.
 
 ### Parity with playwright-cli
 
@@ -381,7 +405,7 @@ Full parity matrix: [`docs/playwright-cli-parity.md`](docs/playwright-cli-parity
 
 Same engine, with one installed runtime surface at a time:
 
-1. **MCP stdio server** (`ghostchrome-mcp`) exposes 20 browser tools.
+1. **MCP stdio server** (`ghostchrome-mcp`) exposes 21 browser tools.
 2. **Regular CLI**: allowlist `ghostchrome` for shell-tool agents.
 3. **Typed SDKs** (`sdk/python`, `sdk/typescript`): available with CLI mode and drive the persistent JSONL `agent` loop from code.
 
@@ -399,18 +423,21 @@ Setup registers the standalone `ghostchrome-mcp` in Claude Code, Codex, and Grok
 codex mcp list
 ```
 
-### MCP tool surface (v2.0)
+### MCP tool surface
 
-The [MCP reference](docs/mcp.md#snapshot) covers all 20 tools. For a smaller
+The [MCP reference](docs/mcp.md#tool-reference) covers the tool surface. For a smaller
 response, pass `{"compact":true}` to `snapshot`. Read each `@N` ref directly in
 `dom.nodes`. The summary still counts every request, while `network` lists only
 failures. Omit `compact` for the full request list and separate `dom.refs` map.
 To inspect one part of the current page, add a CSS selector such as
 `{"selector":"main","compact":true}`.
+Add `"bound_refs":true` to reject stale refs after a new snapshot or DOM
+replacement. Keep the entire returned ref, including its suffix.
 
 | Tool | Purpose |
 |---|---|
 | `snapshot` | Status + errors + network + DOM with refs: canonical first call |
+| `scenario` | Run a bounded sequence in a fresh context, or explicitly on the current page, and verify the outcome |
 | `navigate` | Go to URL without snapshot |
 | `click` | Click `@ref` |
 | `type` | Type into `@ref` (`submit:true` to press Enter after) |
@@ -561,7 +588,9 @@ Scraping & bulk
 
 Agents
   agent                         Drive the browser from JSONL ops on stdin
-  mcp                           Run as an MCP server (stdio, 20 tools)
+  mcp                           Run as an MCP server (stdio, 21 tools)
+  test <file|->                 Run scenarios in fresh contexts with optional JUnit output
+  test import <file|->          Convert a recording to a parameterized test
 ```
 
 Full details: [`docs/cli.md`](docs/cli.md).
@@ -600,11 +629,11 @@ project does not claim parity that is not implemented.
 
 ## Status & roadmap
 
-**Stable**: preview, navigate, extract, click/type/select/hover/press, errors, screenshot, eval, serve, `--connect=auto`, MCP server (20 tools), JSONL `agent` loop, typed Python & TypeScript SDKs.
+**Stable** features include preview, navigate, extract, click/type/select/hover/press, errors, screenshot, eval, serve, `--connect=auto`, MCP, JSONL `agent` and both typed SDKs.
 
 **Experimental**: stealth patches, AI extractors, opt-in content-boundary fencing. Tracked behind flags; APIs may change.
 
-**Not in scope (yet)**: Firefox/WebKit support (would arrive via a `playwright-core` subprocess fallback, not native), GUI test runner, visual regression diff.
+**Experimental scenario drivers** use an explicit local WebDriver service for Firefox or WebKitGTK. Network and console assertions require BiDi. See [driver limits](docs/scenarios.md#driver-support). Interactive commands use Chromium.
 
 Versioning follows SemVer; see [`.claude/rules/versioning.md`](.claude/rules/versioning.md).
 

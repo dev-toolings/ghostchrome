@@ -17,10 +17,12 @@ func DragDrop(page *rod.Page, fromRef, toRef string, snapshot *PageSnapshot, ste
 	if err != nil {
 		return fmt.Errorf("source %s: %w", fromRef, err)
 	}
+	defer ReleaseElement(srcEl)
 	dstEl, err := ResolveRefSemantic(page, toRef, snapshot)
 	if err != nil {
 		return fmt.Errorf("target %s: %w", toRef, err)
 	}
+	defer ReleaseElement(dstEl)
 
 	srcBox, err := srcEl.Shape()
 	if err != nil {

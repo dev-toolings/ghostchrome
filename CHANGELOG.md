@@ -5,6 +5,37 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
+### Added
+- Run `scenario` over MCP, JSONL or either typed SDK. Each run has an
+  isolated browser context by default, explicit assertions and a bounded
+  failure report. Interactive use requires `current: true`.
+- Run suites with `ghostchrome test`. Import recordings, supply parameters,
+  split cases across workers and shards, and produce JSON, JUnit and
+  optional masked layouts. Firefox and WebKitGTK drivers are opt-in.
+- Request `bound_refs` on MCP snapshots or JSONL extraction to scope refs
+  to the observed node and snapshot.
+
+### Changed
+- A read-only MCP snapshot uses a single target metadata read for liveness,
+  page details and refs. Scoped extractions persist refs without caching a
+  partial page as a full extraction.
+- Enable accessibility once per CDP session and decode only the tree fields
+  used for snapshots. Computed names, properties and frame refs are preserved.
+- Check CSS and test ID assertions in a single Chromium evaluation. Selector
+  counts and text waits return scalar values instead of holding DOM handles.
+
+### Fixed
+- Clear stale references on navigation and release unused locator handles.
+- Release the remote object for each scoped extraction. A missing selector
+  no longer consumes the deadline of other conditions in `waitfor`.
+- Release the CDP objects for a ref, locator or frame together when its
+  last handle is discarded. Other users of the same node keep their handles.
+- Start the recorder's event loop immediately, stop listeners and timers on
+  exit, suppress the duplicate activation after Enter, and omit password
+  values and URL query strings.
+
 ## [0.10.0] - 2026-12-27
 
 ### Added

@@ -754,7 +754,9 @@ func TestClickFileInputInIframeDoesNotHang(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("iframe file input click hung on native chooser")
 	}
-	if ClickNavHint(pageForFrame(page, snapshot.Refs[fileRef].FrameID)) {
+	frame, owners := pageForFrame(page, snapshot.Refs[fileRef].FrameID)
+	defer releaseFrameElements(owners)
+	if ClickNavHint(frame) {
 		t.Fatal("iframe file input must not be treated as navigation")
 	}
 }
@@ -847,7 +849,9 @@ func TestClickFileInputInIframeAfterNavigationDoesNotHang(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("iframe file input click after navigation hung on native chooser")
 	}
-	if ClickNavHint(pageForFrame(page, snapshot.Refs[fileRef].FrameID)) {
+	frame, owners := pageForFrame(page, snapshot.Refs[fileRef].FrameID)
+	defer releaseFrameElements(owners)
+	if ClickNavHint(frame) {
 		t.Fatal("iframe file input after navigation must not be treated as navigation")
 	}
 }

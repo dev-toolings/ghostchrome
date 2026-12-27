@@ -75,6 +75,7 @@ func WaitForLocator(page *rod.Page, loc Locator, state ElementState, timeout tim
 			if stateErr := checkState(el, state); stateErr == nil {
 				return el, nil
 			}
+			ReleaseElement(el)
 		} else if isAmbiguousLocatorError(resolveErr) {
 			return nil, resolveErr
 		} else if state == StateHidden {
@@ -134,6 +135,7 @@ func WaitForTarget(page *rod.Page, target string, snapshot *PageSnapshot, state 
 			if stateErr := checkState(el, state); stateErr == nil {
 				return el, nil
 			}
+			ReleaseElement(el)
 		} else if state == StateHidden {
 			return nil, nil
 		}
@@ -195,6 +197,7 @@ func WaitForRef(page *rod.Page, ref string, snapshot *PageSnapshot, state Elemen
 				return el, nil
 			} else {
 				last = stateErr
+				ReleaseElement(el)
 			}
 		} else if errors.Is(err, ErrAmbiguousRef) {
 			return nil, err

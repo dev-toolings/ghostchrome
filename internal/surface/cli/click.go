@@ -66,15 +66,18 @@ Examples:
 
 		if clickLocator.Any() {
 			el, err := engine.WaitForLocator(page, clickLocator.ToLocator(), waitState, waitTimeout)
-			if err != nil {
-				exitErr("click", err)
+			if err == nil {
+				err = engine.ClickElementWithButton(page, el, button)
 			}
-			if err := engine.ClickElementWithButton(page, el, button); err != nil {
+			engine.ReleaseElement(el)
+			if err != nil {
 				exitErr("click", err)
 			}
 		} else {
 			if waitTimeout > 0 {
-				if _, err := engine.WaitForTarget(page, ref, snapshot, waitState, waitTimeout); err != nil {
+				el, err := engine.WaitForTarget(page, ref, snapshot, waitState, waitTimeout)
+				engine.ReleaseElement(el)
+				if err != nil {
 					exitIfStaleRef(err, "click")
 					exitErr("click", err)
 				}

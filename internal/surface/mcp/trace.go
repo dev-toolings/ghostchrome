@@ -196,7 +196,7 @@ func redactTraceArgs(op string, args map[string]any) map[string]any {
 }
 
 func traceArgIsSensitive(op, key string) bool {
-	if (op == "type" && key == "text") ||
+	if op == "scenario" || (op == "type" && key == "text") ||
 		(op == "fill_form" && key == "fields") ||
 		(op == "eval" && key == "expression") ||
 		(op == "upload" && key == "paths") {

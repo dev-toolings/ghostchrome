@@ -190,7 +190,7 @@ func TestPointerStabilityAndClipping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer releaseElement(el)
+	defer ReleaseElement(el)
 	for _, style := range []string{"visibility:hidden", "position:absolute;top:200vh", ""} {
 		if _, err := el.Eval(`style => {
 			this.style.cssText = style;

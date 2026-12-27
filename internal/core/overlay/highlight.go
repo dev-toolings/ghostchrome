@@ -15,6 +15,7 @@ func HighlightTarget(page *rod.Page, target, style string, snapshot *engine.Page
 	if err != nil {
 		return err
 	}
+	defer engine.ReleaseElement(el)
 	if _, err := el.Eval(highlightTargetScript, style); err != nil {
 		return fmt.Errorf("draw highlight: %w", err)
 	}
@@ -34,6 +35,7 @@ func HideHighlights(page *rod.Page, target string, snapshot *engine.PageSnapshot
 	if err != nil {
 		return err
 	}
+	defer engine.ReleaseElement(el)
 	if _, err := el.Eval(hideTargetHighlightScript); err != nil {
 		return fmt.Errorf("hide highlight: %w", err)
 	}

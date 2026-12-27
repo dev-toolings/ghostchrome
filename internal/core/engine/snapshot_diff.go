@@ -94,9 +94,8 @@ func refLess(a, b string) bool {
 }
 
 func refNum(ref string) int {
-	trimmed := strings.TrimPrefix(ref, "@")
-	n, err := strconv.Atoi(trimmed)
-	if err != nil {
+	n, ok := snapshotRefNum(ref)
+	if !ok {
 		return 1 << 30
 	}
 	return n

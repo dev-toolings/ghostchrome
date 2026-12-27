@@ -111,21 +111,47 @@ func ResolveTarget(page *rod.Page, target string, snapshot *PageSnapshot) (*rod.
 		return resolveStrictByLocator(page, locator)
 	}
 
-	elements, err := page.Elements(target)
+	elements, err := CSSElements(page, nil, target)
 	if err != nil {
 		return nil, fmt.Errorf("CSS selector %q: %w", target, err)
 	}
 	if len(elements) != 1 {
+		for _, element := range elements {
+			ReleaseElement(element)
+		}
 		return nil, fmt.Errorf("CSS selector %q matched %d elements; target must be unique", target, len(elements))
 	}
 	return elements[0], nil
 }
 
+// CSSElements queries the document or a shadow root. The caller owns each
+// result and must call ReleaseElement on every one.
+func CSSElements(page *rod.Page, root *rod.Element, selector string) (rod.Elements, error) {
+	if root != nil {
+		return queryElements(page, rod.Eval(`function(s) { return Array.from(this.querySelectorAll(s)) }`, selector).This(root.Object))
+	}
+	return queryElements(page, rod.Eval(`s => Array.from(document.querySelectorAll(s))`, selector))
+}
+
 // resolveStrictByLocator matches the strict target semantics used by CSS
 // selectors: exactly one visible element must be eligible for interaction.
 func resolveStrictByLocator(page *rod.Page, loc Locator) (*rod.Element, error) {
+	matches, err := LocatorElements(page, loc)
+	if err != nil {
+		return nil, err
+	}
+	description := fmt.Sprintf("role=%q name=%q", normaliseRole(loc.Role), pickName(loc))
 	if loc.Text != "" {
-		return resolveByTextStrict(page, loc.Text)
+		description = fmt.Sprintf("text=%q", loc.Text)
+	}
+	return requireUniqueLocatorMatch(matches, description)
+}
+
+// LocatorElements returns visible semantic matches for strict resolution,
+// counts and failure diagnostics. The caller owns all returned handles.
+func LocatorElements(page *rod.Page, loc Locator) (rod.Elements, error) {
+	if loc.Text != "" {
+		return textLocatorElements(page, loc.Text)
 	}
 
 	role := normaliseRole(loc.Role)
@@ -147,18 +173,19 @@ func resolveStrictByLocator(page *rod.Page, loc Locator) (*rod.Element, error) {
 		if _, ok := seen[n.BackendDOMNodeID]; ok {
 			continue
 		}
-		el, err := page.ElementFromNode(&proto.DOMNode{BackendNodeID: n.BackendDOMNodeID})
+		el, err := elementFromBackend(page, n.BackendDOMNodeID)
 		if err != nil {
 			continue
 		}
 		visible, err := el.Visible()
 		if err != nil || !visible {
+			ReleaseElement(el)
 			continue
 		}
 		seen[n.BackendDOMNodeID] = struct{}{}
 		matches = append(matches, el)
 	}
-	return requireUniqueLocatorMatch(matches, fmt.Sprintf("role=%q name=%q", role, name))
+	return matches, nil
 }
 
 func labelTargetRole(n *proto.AccessibilityAXNode) bool {
@@ -170,13 +197,22 @@ func labelTargetRole(n *proto.AccessibilityAXNode) bool {
 	}
 }
 
-func resolveByTextStrict(page *rod.Page, text string) (*rod.Element, error) {
+// TextLocatorXPath keeps text targets identical on CDP and WebDriver.
+func TextLocatorXPath(text string) string {
 	literal := xpathLiteral(strings.ToLower(text))
-	xpath := fmt.Sprintf(
+	return fmt.Sprintf(
 		`//*[self::button or self::a or self::label or self::span or self::div or self::li or self::p or self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZÀÂÄÉÈÊËÏÎÔÙÛÜÇ', 'abcdefghijklmnopqrstuvwxyzàâäéèêëïîôùûüç'), %s)]`,
 		literal,
 	)
-	els, err := page.ElementsX(xpath)
+}
+
+func textLocatorElements(page *rod.Page, text string) (rod.Elements, error) {
+	els, err := queryElements(page, rod.Eval(`xpath => {
+		const nodes = document.evaluate(xpath, document, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE)
+		const out = []
+		for (let n = nodes.iterateNext(); n; n = nodes.iterateNext()) out.push(n)
+		return out
+	}`, TextLocatorXPath(text)))
 	if err != nil {
 		return nil, fmt.Errorf("text search: %w", err)
 	}
@@ -185,13 +221,18 @@ func resolveByTextStrict(page *rod.Page, text string) (*rod.Element, error) {
 		visible, err := el.Visible()
 		if err == nil && visible {
 			matches = append(matches, el)
+		} else {
+			ReleaseElement(el)
 		}
 	}
-	return requireUniqueLocatorMatch(matches, fmt.Sprintf("text=%q", text))
+	return matches, nil
 }
 
 func requireUniqueLocatorMatch(matches []*rod.Element, description string) (*rod.Element, error) {
 	if len(matches) != 1 {
+		for _, el := range matches {
+			ReleaseElement(el)
+		}
 		return nil, &LocatorMatchCountError{Description: description, Count: len(matches)}
 	}
 	return matches[0], nil
@@ -206,6 +247,13 @@ type LocatorMatchCountError struct {
 
 func (e *LocatorMatchCountError) Error() string {
 	return fmt.Sprintf("playwright locator %s matched %d visible elements; target must be unique", e.Description, e.Count)
+}
+
+// ParseLocator normalizes the semantic target subset for non-CDP drivers.
+func ParseLocator(target string) (Locator, bool, error) {
+	loc, matched, err := parsePlaywrightLocator(target)
+	loc.Role = normaliseRole(loc.Role)
+	return loc, matched, err
 }
 
 func parsePlaywrightLocator(target string) (Locator, bool, error) {

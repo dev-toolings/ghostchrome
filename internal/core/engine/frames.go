@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -15,12 +16,8 @@ const maxIframeDepth = 3
 // be inspected through their own frame/session, never through the parent DOM.
 func frameElements(page *rod.Page, root *proto.DOMNode) ([]*rod.Element, error) {
 	if root == nil && page.IsIframe() {
-		el, err := page.Element("html")
-		if err != nil {
-			return nil, err
-		}
-		defer releaseElement(el)
-		root, err = el.Describe(-1, true)
+		var err error
+		root, err = resolveScope(page, "html")
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +46,7 @@ func frameElements(page *rod.Page, root *proto.DOMNode) ([]*rod.Element, error) 
 			return nil
 		}
 		if strings.EqualFold(node.NodeName, "iframe") || strings.EqualFold(node.NodeName, "frame") {
-			el, err := page.ElementFromNode(&proto.DOMNode{BackendNodeID: node.BackendNodeID})
+			el, err := elementFromBackend(page, node.BackendNodeID)
 			if err != nil {
 				return err
 			}
@@ -71,14 +68,14 @@ func frameElements(page *rod.Page, root *proto.DOMNode) ([]*rod.Element, error) 
 
 func releaseFrameElements(elements []*rod.Element) {
 	for _, el := range elements {
-		releaseElement(el)
+		ReleaseElement(el)
 	}
 }
 
-// framePage preserves Rod's frame geometry for in-process frames. An OOPIF
+// FramePage preserves Rod's frame geometry for in-process frames. An OOPIF
 // needs its own CDP target/session (Chromium uses the frame ID as target ID),
 // as in Playwright's FrameSession routing. Do not disable site isolation.
-func framePage(owner *rod.Element) (*rod.Page, error) {
+func FramePage(owner *rod.Element) (*rod.Page, error) {
 	node, err := owner.Describe(1, true)
 	if err != nil {
 		return nil, err
@@ -87,7 +84,14 @@ func framePage(owner *rod.Element) (*rod.Page, error) {
 		return nil, fmt.Errorf("frame has no document yet")
 	}
 	if node.ContentDocument != nil {
-		return owner.Frame()
+		frame, err := owner.Frame()
+		if err != nil {
+			return nil, err
+		}
+		if g, ok := owner.Page().GetContext().Value(elementGroupKey{}).(*elementGroup); ok && g.owner == owner.Object.ObjectID {
+			frame = frame.Context(context.WithValue(frame.GetContext(), frameGroupKey{}, g.name))
+		}
+		return frame, nil
 	}
 	// Viewport emulation is only valid on top-level targets. Rod otherwise
 	// applies its default device while attaching every new target.

@@ -297,6 +297,12 @@
         "type": "string",
         "required": false,
         "description": "Optional CSS selector to scope extraction"
+      },
+      {
+        "name": "bound_refs",
+        "type": "boolean",
+        "required": false,
+        "description": "Scope each ref to this snapshot and its exact DOM node."
       }
     ],
     "surfaces": [
@@ -480,6 +486,34 @@
     ]
   },
   {
+    "name": "scenario",
+    "summary": "Run ordered actions once and verify their effects in a fresh test context or on the current page.",
+    "args": [
+      {
+        "name": "steps",
+        "type": "array",
+        "required": true,
+        "description": "1-64 steps with op, optional url, target, value, expect and timeout_ms. The last step requires expect."
+      },
+      {
+        "name": "current",
+        "type": "boolean",
+        "required": false,
+        "description": "Explicitly use the current page instead of an isolated context."
+      },
+      {
+        "name": "timeout_ms",
+        "type": "integer",
+        "required": false,
+        "description": "Whole scenario deadline (default 30000, max 120000)."
+      }
+    ],
+    "surfaces": [
+      "jsonl",
+      "mcp"
+    ]
+  },
+  {
     "name": "screenshot",
     "summary": "Capture the current viewport (or element) as a PNG/JPEG/WebP image.",
     "args": [
@@ -613,6 +647,12 @@
         "type": "boolean",
         "required": false,
         "description": "Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests."
+      },
+      {
+        "name": "bound_refs",
+        "type": "boolean",
+        "required": false,
+        "description": "Scope each ref to its exact snapshot and DOM node."
       }
     ],
     "surfaces": [

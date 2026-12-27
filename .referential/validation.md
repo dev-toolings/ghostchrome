@@ -27,10 +27,38 @@ a login button inside a cross-site frame.
 | `go test -short ./...` | Short Go suite without integration tests. |
 | `go test ./internal/core/engine/...` | Engine-focused tests from project docs. |
 | `go test ./internal/ops/...` | Catalog self-consistency and generated-file freshness. |
+| `go test -race -count=1 ./internal/core/scenario` | Scenario validation, cancellation, delivery, isolation and WebDriver cleanup. Chrome is required for the full suite. |
 | `go generate ./internal/ops/...` | Regenerates the contract and the JSONL/MCP/AI registrations. |
 | `just test` | Project shortcut for `go test -short ./...`. |
 | `just contract` | Project shortcut for command contract generation. |
 | `just test-all` | Go short tests plus both SDK hermetic suites. |
+
+## Scenario checks
+
+Use the [loopback harness](../tools/benchmark/README.md#verified-scenarios)
+for positive cases, injected failures, independent order counts, concurrent
+clients, recording import and measured SDK responses. Run
+`go test -race -count=1 ./internal/surface/cli -run TestRecordingImportRoundTrip`
+to exercise actual recording and listener teardown. Check bound refs, target
+metadata reads and tab switching with
+`go test -race -count=1 ./internal/surface/mcp -run 'TestBoundRefs|TestNavigationDiscards|TestSnapshotMetadataBudget'`.
+For changes to AX decoding, run
+`go test -count=1 -v ./internal/core/engine -run 'TestAXProjectionBudget|TestBrowserWorkBudget|TestFrameExtractionAndInput'`.
+The projection test compares the fields used for extraction against the
+generated CDP types on the same bytes and measures allocations.
+Check the cost of polling with
+`go test -count=1 -v ./internal/core/engine ./internal/core/scenario -run 'TestScopedSelectorBudget|TestSelectorPollBudget|TestCSSObservationBudget|Test(Ref|Locator|Frame)ObjectBudget'`.
+The engine tests probe leftover handles on the original page. Scenario CSS
+assertions must return a value in one call, including counts and missing nodes.
+Use a private temporary home for browser checks. Avoid attaching to a session
+that has other users.
+
+For an opt-in eight-hour run, exercise the long-lived Chromium pool with
+`GHOSTCHROME_SOAK=1 GHOSTCHROME_SOAK_DURATION=8h go test -count=1 -timeout 9h -v -run '^TestScenarioDuration$' ./internal/core/scenario`.
+It alternates accepted replies, rejected writes and cancellation after a
+server acknowledgement while a peer completes. It checks context release
+after every pair and samples the Go heap every five minutes. This exercises
+different behavior from `TestConformanceDuration` in the engine package.
 
 ## SDK Commands
 

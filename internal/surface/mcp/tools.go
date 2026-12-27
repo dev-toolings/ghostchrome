@@ -1,6 +1,6 @@
 // Package mcp tool registrations.
 //
-// MCP v2.0 surface: 20 tools for an LLM-agent browser loop (snapshot, navigate,
+// MCP surface: 21 tools for an LLM-agent browser loop (scenario, snapshot, navigate,
 // click, type, select, press, wait_for, eval, screenshot, hover, drag, swipe,
 // emulate, fill_form, upload, tabs, dialog, back, forward). Everything that
 // isn't on the hot path (sniff/trace/cookies/storage/blocker_stats) lives in
@@ -23,6 +23,7 @@ import (
 	"github.com/dev-toolings/ghostchrome/internal/core/overlay"
 	"github.com/dev-toolings/ghostchrome/internal/runtime"
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
 )
@@ -92,13 +93,15 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 	levelStr := mcpgo.ParseString(req, "level", "content")
 	selector := mcpgo.ParseString(req, "selector", "")
 	compact := mcpgo.ParseBoolean(req, "compact", false)
+	bound := mcpgo.ParseBoolean(req, "bound_refs", false)
 
 	level := engine.ExtractLevel(levelStr)
 	if err := engine.ValidateExtractLevel(level); err != nil {
 		return errResult(err)
 	}
 
-	return s.withPage(ctx, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
+	var probe proto.TargetTargetInfo
+	return s.withPageInfo(ctx, defaultCallBudget, &probe, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
 		// With URL: engine.Preview is the single navigate+observe+extract pass
 		// that gives this MCP-only tool its reason to exist (one call instead of
 		// three, one set of tokens instead of three). Composing runtime ops here
@@ -106,6 +109,9 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 		// engine call — but the ref table it produces is handed straight to the
 		// op layer, which owns every ref an agent will use next.
 		if url != "" {
+			if err := s.ops.InvalidateRefs(); err != nil {
+				return errResult(err)
+			}
 			pv, err := engine.Preview(page, url, wait, level, func(p *rod.Page) error {
 				if s.opts.DismissCookies {
 					if antibot.DismissCookieBanner(p) {
@@ -118,7 +124,12 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 				return errResult(fmt.Errorf("snapshot: %w", err))
 			}
 			if pv.DOM != nil {
-				_ = s.ops.RememberExtraction(pv.DOM)
+				if bound {
+					pv.DOM.BindRefs(nil)
+				}
+				if err := s.ops.RememberExtraction(pv.DOM); err != nil {
+					return errResult(fmt.Errorf("snapshot references: %w", err))
+				}
 			}
 			return previewResult(pv, compact)
 		}
@@ -126,18 +137,11 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 		// Without URL: the "extract" op does the extraction and the ref-table
 		// bookkeeping. Errors/network come from the long-lived observer
 		// (started in ensurePageLocked).
-		info, err := page.Info()
-		if err != nil {
-			return errResult(fmt.Errorf("page info: %w", err))
-		}
-		out, err := s.dispatch("extract", map[string]any{"level": levelStr, "selector": selector})
+		extracted, err := s.ops.Extract(level, selector, bound, &probe)
 		if err != nil {
 			return errResult(fmt.Errorf("extract: %w", err))
 		}
-		extracted, ok := out.(*engine.ExtractionResult)
-		if !ok || extracted == nil {
-			return errResult(fmt.Errorf("extract: no DOM result"))
-		}
+		info := s.refs()
 		// A popup opened after the click returned is not selected on its own:
 		// say where it is instead of leaving a sign-in waiting unseen.
 		popups, err := engine.PendingPopups(page)
@@ -183,9 +187,6 @@ func (s *Server) handleNavigate(ctx context.Context, req mcpgo.CallToolRequest) 
 				_ = engine.WaitForPage(page, "stable")
 			}
 		}
-		// The op already invalidated once; dismissing a banner mutates the DOM
-		// after that, so the cache has to be dropped again.
-		_ = s.browser.InvalidateCachedExtract(page)
 		summary := fmt.Sprintf("[%d] %s — %s (%dms)", info.Status, info.Title, info.URL, info.TimeMs)
 		return jsonResult(info, summary)
 	})
@@ -204,6 +205,9 @@ func (s *Server) handleNetwork(ctx context.Context, req mcpgo.CallToolRequest) (
 		// The trigger runs after the listeners are attached: the first request
 		// of the load is recorded, not only what follows the DOM being ready.
 		trigger := func() error {
+			if err := s.ops.InvalidateRefs(); err != nil {
+				return err
+			}
 			if target != "" {
 				return page.Navigate(target)
 			}
@@ -213,8 +217,6 @@ func (s *Server) handleNetwork(ctx context.Context, req mcpgo.CallToolRequest) (
 		if err != nil {
 			return errResult(fmt.Errorf("network: %w", err))
 		}
-		// The page reloaded: refs and the cached extract belong to the old DOM.
-		_ = s.browser.InvalidateCachedExtract(page)
 		summary := fmt.Sprintf("[network] %d requests, %d duplicated, %dms: %s", report.Total, len(report.Duplicates), report.ElapsedMs, report.URL)
 		for i, dup := range report.Duplicates {
 			if i == 5 {
@@ -726,6 +728,7 @@ func (s *Server) handleUpload(ctx context.Context, req mcpgo.CallToolRequest) (*
 		if err != nil {
 			return errResult(fmt.Errorf("upload %s: %w", ref, err))
 		}
+		defer engine.ReleaseElement(el)
 		if err := el.SetFiles(paths); err != nil {
 			return errResult(fmt.Errorf("upload: %w", err))
 		}
@@ -812,21 +815,19 @@ func (s *Server) handleDialog(ctx context.Context, req mcpgo.CallToolRequest) (*
 
 func (s *Server) handleBack(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 	return s.withPage(ctx, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
-		res, err := historyStep(page, "back")
-		if err == nil {
-			_ = s.browser.InvalidateCachedExtract(page)
+		if err := s.ops.InvalidateRefs(); err != nil {
+			return errResult(err)
 		}
-		return res, err
+		return historyStep(page, "back")
 	})
 }
 
 func (s *Server) handleForward(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 	return s.withPage(ctx, func(page *rod.Page) (*mcpgo.CallToolResult, error) {
-		res, err := historyStep(page, "forward")
-		if err == nil {
-			_ = s.browser.InvalidateCachedExtract(page)
+		if err := s.ops.InvalidateRefs(); err != nil {
+			return errResult(err)
 		}
-		return res, err
+		return historyStep(page, "forward")
 	})
 }
 

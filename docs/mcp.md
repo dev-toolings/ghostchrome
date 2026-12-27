@@ -1,17 +1,17 @@
 # MCP server reference
 
 ghostchrome ships an MCP (Model Context Protocol) server that exposes the
-browser as 20 stdio tools to LLM agents (Claude Code, Codex, Cursor, the
+browser as 21 stdio tools to LLM agents (Claude Code, Codex, Cursor, the
 Anthropic Agent SDK, OpenAI Agents SDK, or any other MCP host). One
-long-lived Chrome + page is shared across tool calls so refs (`@1`, `@2`)
-extracted by one tool remain valid for the next.
+long-lived Chrome page is shared by interactive calls. Isolated scenarios
+use a separate browser created on demand.
 
 Available as a subcommand (`ghostchrome mcp`) or as a standalone binary
 (`ghostchrome-mcp`) configured via `GHOSTCHROME_*` environment variables.
 
 - Protocol: **MCP 2025-11-25**
 - Transport: **stdio** (JSON-RPC over stdin/stdout)
-- Tool count: **19**
+- Tool count: **21**
 
 ---
 
@@ -138,11 +138,37 @@ or `ref:3` interchangeably and normalizes to `@3`.
 
 ---
 
+### `scenario`
+
+Run up to 64 ordered steps in one call. The default creates a fresh context
+and requires an initial `navigate`. Use `current:true` only to act on an
+already open page. The last step requires an expectation.
+
+```json
+{
+  "current": true,
+  "steps": [
+    {"op":"expect","expect":{"kind":"visible","target":"testid=save"}},
+    {"op":"click","target":"testid=save","expect":{"kind":"exact_text","target":"#status","value":"Saved"}}
+  ]
+}
+```
+
+The result includes `passed`, a step list and elapsed milliseconds. On
+failure check `isError`, `code`, `hint` and the last step. If its state is
+`unknown`, inspect application state before considering another write.
+Scenario arguments are omitted from MCP incident traces. See the [complete
+grammar, driver limits and isolation rules](scenarios.md).
+
 ### `snapshot`
 
 Page status + console + network + DOM with refs. The canonical first
 call when an agent visits or revisits a page. Fuses what the CLI does as
 `preview` + `extract` + `errors` into one tool result.
+
+Without a URL, a warm snapshot reads the tab title and URL once for its
+response and reference table. Each request gets fresh metadata. A navigation
+or recovered tab reads its own page details.
 
 The active tab's snapshot observer retains request metadata such as URL,
 status, type, size and duration. It skips HTTP headers, POST data and response
@@ -163,6 +189,7 @@ test permit it. A closed shadow host is not itself evidence of an overlay.
 | `level` | enum | `content` | DOM depth: `skeleton` (interactive only), `content` (adds text), `full` (everything named). |
 | `selector` | string | — | Optional CSS scope for the DOM extract: the subtree of the first match, even when that element carries no accessibility role. A selector that matches nothing, or whose subtree holds no accessibility node, returns the full page and a `warnings` entry in `dom` instead of failing. Applies only when `url` is omitted. |
 | `compact` | boolean | `false` | Keep refs inline on nodes and omit `dom.refs`. Include only failed requests in `network`. |
+| `bound_refs` | boolean | `false` | Bind refs to this snapshot and node. Pass the entire `@N~suffix` back unchanged. Refresh after replacement or another snapshot. |
 
 For example, `{"selector":"#cart","compact":true}` reads the first matching
 subtree on the current page. Chrome can return just that accessibility
@@ -529,19 +556,17 @@ stable state before returning.
 
 ---
 
-## Why 20 tools (not 38)
+## Tool selection
 
 Earlier versions of the MCP server exposed 38 tools (cookies + storage +
 viewport + dialogs + network sniffing + trace recording + diagnostics).
 Every entry shows up in the `tools/list` the model sees on every session
 and creates ambiguity.
 
-v2.0 ships 20 tools that cover the complete agent loop: navigate,
-observe, interact (click/type/hover/drag/swipe/fill/upload/select/press),
-emulate a device, manage tabs, wait, eval, and screenshot (with
-annotation). Niche
-workflows live in the **CLI** — reach them via the `eval` escape hatch
-or by shelling out to `ghostchrome <command>`.
+The server groups verified actions under `scenario`. Interactive tools
+handle observation, input, emulation, tabs, dialogs, network inspection,
+history and screenshots. Suite execution and recording import belong to
+the [CLI](cli.md).
 
 ---
 

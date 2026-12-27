@@ -26,6 +26,7 @@ var handlers = map[string]handler{
 	"navigate":   (*Session).opNavigate,
 	"press":      (*Session).opPress,
 	"reload":     (*Session).opReload,
+	"scenario":   (*Session).opScenario,
 	"screenshot": (*Session).opScreenshot,
 	"scroll_by":  (*Session).opScrollBy,
 	"scroll_to":  (*Session).opScrollTo,

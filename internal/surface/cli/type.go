@@ -62,8 +62,8 @@ Examples:
 
 		waitState, waitTimeout := resolveWaitFlags(cmd, typeWaitFor, typeWaitTimeoutMs)
 
-		// Resolve the target element through every path so --submit can
-		// re-focus the exact field it typed into.
+		// Keep the locator handle through submission. TypeRef manages its
+		// own handle, so a second resolution is needed only for --submit.
 		var typedEl *rod.Element
 		var rerr error
 		if focusedMode {
@@ -78,15 +78,18 @@ Examples:
 			switch {
 			case typeLocator.Any():
 				typedEl, rerr = engine.WaitForLocator(page, typeLocator.ToLocator(), waitState, waitTimeout)
-				if rerr != nil {
-					exitErr("type", rerr)
+				if rerr == nil {
+					rerr = engine.TypeElement(page, typedEl, text)
 				}
-				if err := engine.TypeElement(page, typedEl, text); err != nil {
-					exitErr("type", err)
+				if rerr != nil {
+					engine.ReleaseElement(typedEl)
+					exitErr("type", rerr)
 				}
 			default:
 				if waitTimeout > 0 {
-					if _, rerr = engine.WaitForTarget(page, ref, snapshot, waitState, waitTimeout); rerr != nil {
+					el, rerr := engine.WaitForTarget(page, ref, snapshot, waitState, waitTimeout)
+					engine.ReleaseElement(el)
+					if rerr != nil {
 						exitIfStaleRef(rerr, "type")
 						exitErr("type", rerr)
 					}
@@ -95,17 +98,21 @@ Examples:
 					exitIfStaleRef(rerr, "type")
 					exitErr("type", rerr)
 				}
-				typedEl, rerr = engine.ResolveRef(page, ref, snapshot)
-				if rerr != nil {
-					exitIfStaleRef(rerr, "type")
-					exitErr("type", rerr)
+				if typeSubmit {
+					typedEl, rerr = engine.ResolveRef(page, ref, snapshot)
+					if rerr != nil {
+						exitIfStaleRef(rerr, "type")
+						exitErr("type", rerr)
+					}
 				}
 			}
 
 			if typeSubmit {
-				if err := engine.SubmitOnElement(page, typedEl); err != nil {
-					exitErr("type --submit", err)
-				}
+				rerr = engine.SubmitOnElement(page, typedEl)
+			}
+			engine.ReleaseElement(typedEl)
+			if rerr != nil {
+				exitErr("type --submit", rerr)
 			}
 		}
 		if focusedMode && typeSubmit {

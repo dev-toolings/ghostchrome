@@ -21,6 +21,79 @@ own runner, `cdp_modes.py`, and results in
 [`results-cdp-modes.md`](results-cdp-modes.md). The CI `docker` job reruns it
 and writes the table to the job summary.
 
+## Verified scenarios
+
+Run these commands from the repository root with Chrome available. The
+fixtures use a random loopback port and temporary homes. The SDK comparison
+also uses Bun. The runners refuse to overwrite a details file.
+
+```bash
+go build -ldflags '-s -w' -o .local/bin/ghostchrome ./cmd/ghostchrome
+go build -ldflags '-s -w' -o .local/bin/ghostchrome-mcp ./cmd/ghostchrome-mcp
+python3 tools/benchmark/scenario_clients.py --binary .local/bin/ghostchrome --mcp .local/bin/ghostchrome-mcp
+python3 tools/benchmark/scenarios.py --binary .local/bin/ghostchrome --set core --count 20
+python3 tools/benchmark/scenarios.py --binary .local/bin/ghostchrome --set holdout --count 10
+python3 tools/benchmark/scenarios.py --binary .local/bin/ghostchrome --set faults --count 7
+python3 tools/benchmark/scenarios.py --binary .local/bin/ghostchrome --set accounts --count 250 --workers 1 2 4 8
+python3 tools/benchmark/scenarios.py --binary .local/bin/ghostchrome --count 10000 --workers 4 --details .local/stress.jsonl
+python3 tools/benchmark/scenario_mcp.py --binary .local/bin/ghostchrome-mcp --rounds 6 --count 30
+```
+
+The CLI harness checks server-side order IDs, cookie separation, ordered
+results and JUnit. The fault group expects every defect to fail at its
+designated step with evidence. The MCP run alternates idle and waiting
+peers, cancels after a confirmed write, verifies an interactive witness,
+then disconnects during another write. Compare aggregate throughput,
+per-case verdicts and the 95th percentile of independent calls.
+
+For cold starts, supply two local executables and use the same Chrome
+installation. Each measurement starts a new server and a fresh profile.
+
+```bash
+python3 tools/benchmark/cold_start.py --before "$BASELINE_MCP" --after .local/bin/ghostchrome-mcp \
+  --rounds 30 --details .local/cold.jsonl
+```
+
+### Optional comparison environment
+
+Install reference packages only in a dedicated scratch directory. The
+product and its ordinary checks have no dependency on these packages.
+Set `CHROME_BIN` to the absolute path of the Chrome executable.
+
+```bash
+ref="$(mktemp -d)"
+(cd "$ref" && printf '%s\n' '{"private":true}' > package.json && \
+  bun add --ignore-scripts --exact @playwright/test@1.66.1 @playwright/mcp@0.0.88 gpt-tokenizer@4.1.2)
+python3 tools/benchmark/scenario_reference.py --binary .local/bin/ghostchrome \
+  --mcp .local/bin/ghostchrome-mcp --modules "$ref/node_modules" --chrome "$CHROME_BIN" \
+  --mode mcp --tokenizer "$ref" --rounds 10 --details .local/mcp-pairs.jsonl > .local/mcp-pairs.log
+python3 tools/benchmark/scenario_reference.py --binary .local/bin/ghostchrome \
+  --mcp .local/bin/ghostchrome-mcp --modules "$ref/node_modules" --chrome "$CHROME_BIN" \
+  --mode test --rounds 30 --defects --details .local/test-pairs.jsonl > .local/test-pairs.log
+python3 tools/benchmark/scenario_summary.py --mode mcp --rounds 10 \
+  --details .local/mcp-pairs.jsonl --log .local/mcp-pairs.log
+python3 tools/benchmark/scenario_summary.py --mode test --rounds 30 \
+  --details .local/test-pairs.jsonl --log .local/test-pairs.log
+```
+
+MCP pairs run one deterministic call per side against the same fixture.
+The reference uses the code tool with generated fixture code. Never run
+untrusted input through it. The optional tokenizer counts canonical tool
+arguments, results and catalogs separately with `o200k_base`. This measures
+protocol cost. Agent comparisons also need identical models, instructions,
+budgets and complete transcripts. Test pairs use one worker, zero retries
+and equivalent assertions. The sampled process-tree RSS can count shared
+pages multiple times. It excludes processes outside the runner's ancestry.
+The summary checks that every pair is present and resamples entire paired
+rounds 5,000 times. Its intervals describe variation on this fixed corpus.
+The tokens per success include failed attempts in the numerator.
+
+Use `--engine firefox --webdriver http://127.0.0.1:4444` on `scenarios.py`
+for an independent, dedicated Firefox service. For WebKitGTK without BiDi,
+use `--engine webkit --webdriver http://127.0.0.1:4445 --set portable --count 28`
+and `--set faults --count 5`. Report excluded network and console cases.
+See the [runner contract](../../docs/scenarios.md) for capability handling.
+
 ## What To Measure
 
 For each run, record:

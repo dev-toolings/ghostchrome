@@ -53,6 +53,11 @@ extras, so future CLI changes cannot be hidden by a wider local command set.
 
 ## Reconciled Behavioral Rows
 
+The separate [scenario runner](scenarios.md) can create Firefox and
+WebKitGTK sessions through an explicit local WebDriver service. This does
+not add those engines to `open`, implement the Playwright Test API, or
+certify equivalence with Safari. Treat capability errors as coverage gaps.
+
 | Command | Delta vs Playwright CLI |
 |---|---|
 | `drop` | Real `DataTransfer` drop on any strict target; repeated files and `MIME=VALUE` data are supported. It is no longer an alias for file-input upload. |

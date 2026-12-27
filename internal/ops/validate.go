@@ -107,7 +107,7 @@ func validateSpec(op, surface string, spec *SurfaceSpec) []error {
 			}
 		case ArgArray:
 			switch arg.Items {
-			case ArgString, ArgInteger, ArgNumber, ArgBoolean:
+			case ArgString, ArgInteger, ArgNumber, ArgBoolean, ArgObject:
 			case "":
 				errs = append(errs, fmt.Errorf("op %q: %s arg %q is an array without Items", op, surface, arg.Name))
 			default:

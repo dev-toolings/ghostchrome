@@ -100,6 +100,15 @@ describe("navigate", () => {
 // ---------------------------------------------------------------------------
 
 describe("extract", () => {
+  it("preserves bound refs exactly", async () => {
+    const { gc, transport } = makeClient();
+    const ref = "@1~ABCDEFGHJKLM";
+    transport.register("extract", { ok: true, result: { refs: { [ref]: { ref, name: "Buy", role: "button" } } } });
+    const { result } = await gc.extract({ bound_refs: true });
+    expect(transport.received[0]!.args).toEqual({ bound_refs: true });
+    expect(Object.keys(result.refs)).toEqual([ref]);
+  });
+
   it("sends op with level and selector, stats use correct field names", async () => {
     const { gc, transport } = makeClient();
     transport.register("extract", {
@@ -532,6 +541,26 @@ describe("error handling", () => {
 // Contract coverage — every JSONL op must have a method
 // ---------------------------------------------------------------------------
 
+describe("scenario", () => {
+  it("preserves isolated scenario steps and measured verification states", async () => {
+    const { gc, transport } = makeClient();
+    const report = { passed: true, steps: [{ op: "navigate", state: "verified", check: "title", duration_ms: 9 }], duration_ms: 52 };
+    transport.register("scenario", { ok: true, result: report });
+    const args = { steps: [{ op: "navigate" as const, url: "https://example.test", expect: { kind: "title" as const, value: "Hello" } }] };
+    expect((await gc.scenario(args)).result).toEqual(report);
+    expect(transport.received[0]?.args).toEqual(args);
+  });
+
+  it("keeps a failed report without repeating actions", async () => {
+    const { gc, transport } = makeClient();
+    const result = { passed: false, code: "timeout", steps: [], duration_ms: 501 };
+    transport.register("scenario", { ok: false, result, error: "scenario failed: timeout" });
+    await expect(gc.scenario({ current: true, steps: [{ op: "click", target: "button", expect: { kind: "text", value: "Saved" } }] }))
+      .rejects.toMatchObject({ response: { result } });
+    expect(transport.received.length).toBe(1);
+  });
+});
+
 describe("contract coverage", () => {
   it("every JSONL-surface op in contracts/commands.json has a client method", async () => {
     // Read the contract via Bun's file API
@@ -564,6 +593,7 @@ describe("contract coverage", () => {
       scroll_to: "scrollTo",
       eval: "eval",
       screenshot: "screenshot",
+      scenario: "scenario",
       wait: "wait",
       errors: "errors",
       url: "url",

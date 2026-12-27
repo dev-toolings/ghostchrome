@@ -58,6 +58,16 @@ func (s *Session) Refs() *engine.PageSnapshot { return s.currentSnapshotIfAvaila
 // re-extract instead of clicking into a dead target.
 func (s *Session) SetRefs(snap *engine.PageSnapshot) { s.snapshot = snap }
 
+// InvalidateRefs is called before document replacement, including a navigation
+// that might commit in Chrome but fail while the caller waits for load.
+func (s *Session) InvalidateRefs() error {
+	s.snapshot = nil
+	if s.browser != nil {
+		return s.browser.InvalidateRefs(s.page)
+	}
+	return nil
+}
+
 // RememberExtraction records an extraction result as the session ref table and
 // persists it on the browser. Composite surface ops that extract outside the
 // dispatch table (the MCP "snapshot" tool bundles navigate+extract+errors) call
@@ -66,14 +76,11 @@ func (s *Session) RememberExtraction(result *engine.ExtractionResult) error {
 	if result == nil || s.page == nil {
 		return nil
 	}
-	snap, err := engine.BuildSnapshot(s.page, result)
+	snap, err := s.browser.RecordExtraction(s.page, result, nil, true)
 	if err != nil {
 		return err
 	}
 	s.snapshot = snap
-	if s.browser != nil {
-		_ = s.browser.SaveSnapshot(s.page, result)
-	}
 	return nil
 }
 
