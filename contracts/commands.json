@@ -607,6 +607,12 @@
         "type": "string",
         "required": false,
         "description": "Optional CSS selector scoping the DOM extraction to the first match's subtree (ignored when url is given)"
+      },
+      {
+        "name": "compact",
+        "type": "boolean",
+        "required": false,
+        "description": "Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests."
       }
     ],
     "surfaces": [

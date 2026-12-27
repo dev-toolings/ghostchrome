@@ -90,7 +90,11 @@ ghostchrome/
 - `internal/core/engine/frames.go` discovers frame owners through DOM and shadow
   roots and routes out-of-process frames to their own CDP sessions. Extraction
   and ref resolution share this routing; scoped snapshots include descendant
-  frames without expanding to unrelated page content.
+  frames without expanding to unrelated page content. Scoped AX queries use
+  the full tree as a fallback. `action_watch.go` scopes observation to one
+  action and `mutation.go` owns the post-action snapshot and ref table.
+  `pointer_target.go` checks stability, scrolls and releases the temporary
+  hit-test node before dispatching native input.
 - Supporting core packages are `antibot`, `artifact`, `coretest`,
   `dashboard`, `feedback`, `inspect`, `interact`, `media`, `overlay`,
   `pagesetup`, `policy`, `provider`, `proxy`, `sites`, `storage`,
@@ -161,7 +165,8 @@ Documentation-only changes require path and diff checks, not a full test run.
 `.github/workflows/ci.yml` runs on pushes and pull requests to main, and on
 manual dispatch; feature branches get no CI run, so validate them
 locally. It checks the Linux build with race detection, lint, the
-10,000-operation browser loop, Linux integration tests, Windows smoke tests,
+10,000-operation browser loop, CDP call counts, event history allocations,
+snapshot sizes, Linux integration tests, Windows smoke tests,
 both SDKs, the GitHub launcher on Linux and Windows, and the
 `tools/deploy/chrome` image (CLI, MCP and host-attached CDP modes, a
 `healthy` status in every mode, and the `tools/benchmark/cdp_modes.py`
@@ -214,12 +219,15 @@ Rationale:
 The standalone `ghostchrome-mcp` server has its own lifecycle: it holds one
 Chrome on the persistent `mcp` profile (`GHOSTCHROME_PROFILE`, or a throwaway
 one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists. Several
-servers share one Chrome through the profile's `DevToolsActivePort`. Keep
+servers serialize cold starts and share Chrome through the profile's
+`DevToolsActivePort`. Keep
 tab cleanup scoped to each server's targets. Confirm their destruction
 before handing off to guests (`internal/core/engine/tab_gc.go`). Only the last user can
 quit a dedicated Chrome (`internal/core/engine/profile_share.go` and
 `internal/surface/mcp/server.go`). Keep the MCP snapshot observer limited to
-network metadata. See `docs/mcp.md` for lifecycle and capture behavior.
+network metadata. MCP `snapshot` supports optional `compact: true` for inline
+refs and failed requests only. Keep the default and JSONL responses intact.
+See `docs/mcp.md` for lifecycle and capture behavior.
 
 When designing new commands, flags, or SDK call paths, assume the implicit daemon is
 the default execution context. `--connect=auto`, explicit `--connect ws://...`, and

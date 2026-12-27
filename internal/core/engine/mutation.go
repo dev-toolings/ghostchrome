@@ -36,51 +36,51 @@ func ParseSnapshotMode(s string) (SnapshotMode, error) {
 // CaptureMutation invalidates the extract cache, takes a skeleton snapshot,
 // persists refs, and returns the compact diff against prev.
 func CaptureMutation(b *Browser, page *rod.Page, prev *PageSnapshot) (SnapshotDiff, *ExtractionResult, error) {
+	diff, snap, err := CaptureMutationSnapshot(b, page, prev)
+	if snap == nil {
+		return diff, nil, err
+	}
+	return diff, snap.CachedExtraction, err
+}
+
+// CaptureMutationSnapshot returns the same ref table used for the diff, so
+// the runtime need not rebuild and sort it or request the target info again.
+func CaptureMutationSnapshot(b *Browser, page *rod.Page, prev *PageSnapshot) (SnapshotDiff, *PageSnapshot, error) {
 	if page == nil {
 		return SnapshotDiff{Unchanged: true}, nil, nil
 	}
 	if b != nil {
 		_ = b.InvalidateCachedExtract(page)
 	}
-	diff, result, err := extractMutation(page, prev)
-	if err != nil {
-		return SnapshotDiff{Unchanged: true}, nil, err
-	}
-	// Most browser actions update the DOM synchronously. Returning that result
-	// immediately keeps high-volume agent loops fast while retaining a bounded
-	// second chance for delayed XHR/framework updates.
-	if !diff.Unchanged {
-		if b != nil {
-			_ = b.SaveSnapshot(page, result)
-		}
-		return diff, result, nil
-	}
-
-	_ = waitForImminentDOM(page, defaultImminentDOMTimeout)
-	diff, result, err = extractMutation(page, prev)
-	if err != nil {
-		return SnapshotDiff{Unchanged: true}, nil, err
-	}
-	if b != nil {
-		_ = b.SaveSnapshot(page, result)
-	}
-	return diff, result, nil
-}
-
-func extractMutation(page *rod.Page, prev *PageSnapshot) (SnapshotDiff, *ExtractionResult, error) {
-	result, err := Extract(page, LevelSkeleton, "", false)
-	if err != nil {
-		return SnapshotDiff{Unchanged: true}, nil, err
-	}
-	curr, err := BuildSnapshot(page, result)
-	if err != nil {
-		return SnapshotDiff{Unchanged: true}, result, err
-	}
+	// A pre-action watch lets us wait before the first read on quiet pages.
+	// Always read after the wait, including for non-DOM state, shadow roots
+	// and frames. Never reuse an earlier action's extraction.
+	waited := watchForAction(page).check(page, "(ms) => this.waitIfQuiet(ms)", defaultImminentDOMTimeout.Milliseconds())
 	var prevRefs map[string]RefSnapshot
 	if prev != nil {
 		prevRefs = prev.Refs
 	}
-	return DiffRefs(prevRefs, curr.Refs), result, nil
+	for {
+		result, err := Extract(page, LevelSkeleton, "", false)
+		if err != nil {
+			return SnapshotDiff{Unchanged: true}, nil, err
+		}
+		curr, err := BuildSnapshot(page, result)
+		if err != nil {
+			return SnapshotDiff{Unchanged: true}, nil, err
+		}
+		diff := DiffRefs(prevRefs, curr.Refs)
+		if !diff.Unchanged || waited {
+			if b != nil {
+				_ = b.saveSnapshot(page, curr)
+			}
+			return diff, curr, nil
+		}
+		// Synchronous edits that did not change refs may precede an XHR.
+		// Keep the second chance when no watch was available, too.
+		_ = waitForImminentDOM(page, defaultImminentDOMTimeout)
+		waited = true
+	}
 }
 
 // WaitForImminentDOM briefly gives an action-triggered DOM update a chance to
@@ -100,7 +100,9 @@ func waitForImminentDOM(page *rod.Page, timeout time.Duration) error {
 		timeout = defaultImminentDOMTimeout
 	}
 
-	_, err := page.Timeout(timeout+time.Second).Eval(`(timeout) => new Promise((resolve) => {
+	probe := page.Timeout(timeout + time.Second)
+	defer probe.CancelTimeout()
+	_, err := probe.Eval(`(timeout) => new Promise((resolve) => {
 		let settled = false;
 		let timer;
 		let observer;

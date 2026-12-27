@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	pageHubs  sync.Map // *rod.Page -> *EventHub
+	pageHubs  sync.Map // pageSessionKey -> *EventHub
 	pageHubMu sync.Mutex
 )
 
@@ -36,7 +36,7 @@ func startEventHub(page *rod.Page, opts ObserverOpts) (*EventHub, error) {
 	}
 	pageHubMu.Lock()
 	defer pageHubMu.Unlock()
-	if existing := hubForPageLocked(page); existing != nil {
+	if existing := HubForPage(page); existing != nil {
 		return existing, nil
 	}
 	obs := NewObserver(page, opts)
@@ -50,17 +50,8 @@ func startEventHub(page *rod.Page, opts ObserverOpts) (*EventHub, error) {
 		for range obs.Events() {
 		}
 	}()
-	pageHubs.Store(page, hub)
+	pageHubs.Store(sessionKey(page), hub)
 	return hub, nil
-}
-
-func hubForPageLocked(page *rod.Page) *EventHub {
-	if v, ok := pageHubs.Load(page); ok {
-		if hub, _ := v.(*EventHub); hub != nil {
-			return hub
-		}
-	}
-	return nil
 }
 
 // HubForPage returns the EventHub registered for page, if any.
@@ -68,7 +59,7 @@ func HubForPage(page *rod.Page) *EventHub {
 	if page == nil {
 		return nil
 	}
-	if v, ok := pageHubs.Load(page); ok {
+	if v, ok := pageHubs.Load(sessionKey(page)); ok {
 		if hub, _ := v.(*EventHub); hub != nil {
 			return hub
 		}
@@ -80,14 +71,17 @@ func (h *EventHub) Observer() *Observer {
 	if h == nil {
 		return nil
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	return h.obs
 }
 
 func (h *EventHub) Drain(sinceMS int64) []ObserverEvent {
-	if h == nil || h.obs == nil {
+	obs := h.Observer()
+	if obs == nil {
 		return nil
 	}
-	return h.obs.Drain(sinceMS)
+	return obs.Drain(sinceMS)
 }
 
 // WaitLifecycle blocks until a page lifecycle event matching name/frame/loader
@@ -97,7 +91,7 @@ func (h *EventHub) WaitLifecycle(name proto.PageLifecycleEventName, frame proto.
 }
 
 func (h *EventHub) WaitLifecycleSince(name proto.PageLifecycleEventName, frame proto.PageFrameID, loader proto.NetworkLoaderID, timeout time.Duration, sinceMS int64) error {
-	if h == nil || h.obs == nil {
+	if h == nil || h.page == nil {
 		return context.DeadlineExceeded
 	}
 	if timeout <= 0 {
@@ -106,28 +100,21 @@ func (h *EventHub) WaitLifecycleSince(name proto.PageLifecycleEventName, frame p
 	if sinceMS <= 0 {
 		sinceMS = time.Now().UnixMilli() - 250
 	}
-	deadline := time.Now().Add(timeout)
-	wantEvent := string(name)
-	wantFrame := string(frame)
-	wantLoader := string(loader)
-	for {
-		for _, e := range h.Drain(sinceMS) {
-			if e.Kind != KindPage || e.Event != wantEvent {
-				continue
-			}
-			if wantFrame != "" && e.Frame != wantFrame {
-				continue
-			}
-			if wantLoader != "" && e.Loader != wantLoader {
-				continue
-			}
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return context.DeadlineExceeded
-		}
-		time.Sleep(20 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(h.page.GetContext(), timeout)
+	defer cancel()
+	return h.waitLifecycle(ctx, name, frame, loader, sinceMS)
+}
+
+func (h *EventHub) waitLifecycle(ctx context.Context, name proto.PageLifecycleEventName, frame proto.PageFrameID, loader proto.NetworkLoaderID, sinceMS int64) error {
+	obs := h.Observer()
+	if obs == nil {
+		return context.DeadlineExceeded
 	}
+	_, err := obs.waitPageEvent(ctx, sinceMS, func(e *ObserverEvent) bool {
+		return e.Event == string(name) && (frame == "" || e.Frame == string(frame)) &&
+			(loader == "" || e.Loader == string(loader))
+	})
+	return err
 }
 
 func (h *EventHub) Stop() {
@@ -137,7 +124,7 @@ func (h *EventHub) Stop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.page != nil {
-		pageHubs.Delete(h.page)
+		pageHubs.CompareAndDelete(sessionKey(h.page), h)
 	}
 	if h.obs != nil {
 		_ = h.obs.Stop()

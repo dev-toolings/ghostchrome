@@ -341,9 +341,21 @@ func snapshotRefNum(ref string) (int, bool) {
 	return n, err == nil
 }
 
-func assignRefSnapshots(refs map[string]ExtractedNode) map[string]RefSnapshot {
-	out := map[string]RefSnapshot{}
-	keys := make([]string, 0, len(refs))
+// Extraction emits consecutive @1..@N refs. Place those directly in
+// document order. Filtered snapshots can be sparse and still need sorting.
+func orderedSnapshotRefs(refs map[string]ExtractedNode) []string {
+	keys := make([]string, len(refs))
+	for ref := range refs {
+		n, ok := snapshotRefNum(ref)
+		if !ok || n < 1 || n > len(keys) || keys[n-1] != "" {
+			return sortedSnapshotRefs(refs, keys[:0])
+		}
+		keys[n-1] = ref
+	}
+	return keys
+}
+
+func sortedSnapshotRefs(refs map[string]ExtractedNode, keys []string) []string {
 	for ref := range refs {
 		keys = append(keys, ref)
 	}
@@ -355,13 +367,22 @@ func assignRefSnapshots(refs map[string]ExtractedNode) map[string]RefSnapshot {
 		}
 		return keys[i] < keys[j]
 	})
-	nthByKey := map[string]int{}
-	for _, ref := range keys {
+	return keys
+}
+
+func assignRefSnapshots(refs map[string]ExtractedNode) map[string]RefSnapshot {
+	type identity struct {
+		frame      proto.PageFrameID
+		role, name string
+	}
+	out := make(map[string]RefSnapshot, len(refs))
+	nthByKey := make(map[identity]int)
+	for _, ref := range orderedSnapshotRefs(refs) {
 		node := refs[ref]
 		if node.BackendNodeID == 0 {
 			continue
 		}
-		key := string(node.FrameID) + "|" + strings.ToLower(node.Role) + "|" + strings.ToLower(strings.TrimSpace(node.Name))
+		key := identity{node.FrameID, strings.ToLower(node.Role), strings.ToLower(strings.TrimSpace(node.Name))}
 		nth := nthByKey[key]
 		nthByKey[key] = nth + 1
 		out[ref] = RefSnapshot{BackendNodeID: node.BackendNodeID, Role: node.Role, Name: node.Name, Nth: nth, Href: node.Href, FrameID: node.FrameID}

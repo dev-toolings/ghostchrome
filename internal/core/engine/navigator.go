@@ -38,7 +38,10 @@ func armLifecycleWait(page *rod.Page, name proto.PageLifecycleEventName) func() 
 	if page == nil || name == "" {
 		return func() {}
 	}
-	_ = proto.PageSetLifecycleEventsEnabled{Enabled: true}.Call(page)
+	var lifecycle proto.PageSetLifecycleEventsEnabled
+	if !page.LoadState(&lifecycle) || !lifecycle.Enabled {
+		_ = proto.PageSetLifecycleEventsEnabled{Enabled: true}.Call(page)
+	}
 	frameID := page.FrameID
 	wait := page.EachEvent(func(e *proto.PageLifecycleEvent) bool {
 		if e == nil || e.Name != name {
@@ -56,6 +59,12 @@ func armLifecycleWait(page *rod.Page, name proto.PageLifecycleEventName) func() 
 // The lifecycle waiter is registered BEFORE page.Navigate so a fast load
 // cannot outrun it. page.Navigate is used so Rod drops the stale JS context.
 func Navigate(page *rod.Page, rawURL string, waitStrategy string) (*PageInfo, error) {
+	return navigateTracked(page, rawURL, waitStrategy, nil)
+}
+
+// Preview and CollectErrors already cover the entire navigation with a
+// tracker. Use that same request stream for status and the final report.
+func navigateTracked(page *rod.Page, rawURL, waitStrategy string, tracker *requestTracker) (*PageInfo, error) {
 	if err := ActivePolicy.AllowURL(rawURL); err != nil {
 		return nil, err
 	}
@@ -63,9 +72,11 @@ func Navigate(page *rod.Page, rawURL string, waitStrategy string) (*PageInfo, er
 		return nil, fmt.Errorf("init scripts: %w", err)
 	}
 	start := time.Now()
-	requestTracker := newRequestTracker(page)
-	requestTracker.listen(page)
-	defer requestTracker.close()
+	if tracker == nil {
+		tracker = newRequestTracker(page)
+		tracker.listen(page)
+		defer tracker.close()
+	}
 
 	name := lifecycleName(waitStrategy)
 	target := page
@@ -95,7 +106,7 @@ func Navigate(page *rod.Page, rawURL string, waitStrategy string) (*PageInfo, er
 	return &PageInfo{
 		URL:    info.URL,
 		Title:  info.Title,
-		Status: requestTracker.MainDocumentStatus(),
+		Status: tracker.MainDocumentStatus(),
 		TimeMs: time.Since(start).Milliseconds(),
 	}, nil
 }

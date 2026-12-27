@@ -32,17 +32,14 @@ type popupWatch struct {
 	events    []popupEvt
 	opened    []popupEvt // same events, kept after adoption to find the way back
 	downloads uint64
+	changed   chan struct{}
 	destroyed atomic.Bool
 	stop      context.CancelFunc
 }
 
 var popupWatchers sync.Map // *rod.Browser -> *popupWatch
 
-var clickPopupHints sync.Map // proto.TargetTargetID -> bool
-
-var clickNavHints sync.Map // proto.TargetTargetID -> bool
-
-var clickDownloadHints sync.Map // proto.TargetTargetID -> bool
+var clickHints sync.Map // pageSessionKey -> last activation kind
 
 func watcherFor(browser *rod.Browser) *popupWatch {
 	if browser == nil {
@@ -127,7 +124,7 @@ func (w *popupWatch) Stop() {
 		w.stop = nil
 	}
 	if w.browser != nil {
-		popupWatchers.Delete(w.browser)
+		popupWatchers.CompareAndDelete(w.browser, w)
 	}
 }
 
@@ -137,6 +134,7 @@ func (w *popupWatch) push(opener, target proto.TargetTargetID) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.signalLocked()
 	w.seq++
 	w.events = append(w.events, popupEvt{seq: w.seq, opener: opener, target: target})
 	if len(w.events) > popupWatchCap {
@@ -146,6 +144,24 @@ func (w *popupWatch) push(opener, target proto.TargetTargetID) {
 	if len(w.opened) > openerHistoryCap {
 		w.opened = append([]popupEvt(nil), w.opened[len(w.opened)-openerHistoryCap:]...)
 	}
+}
+
+func (w *popupWatch) signalLocked() {
+	if w.changed != nil {
+		close(w.changed)
+		w.changed = nil
+	}
+}
+
+// Arm before checking the cursor so an event between the check and the wait
+// cannot be lost. There is only one channel per watcher, shared by waiters.
+func (w *popupWatch) nextChange() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.changed == nil {
+		w.changed = make(chan struct{})
+	}
+	return w.changed
 }
 
 func (w *popupWatch) mark() uint64 {
@@ -178,6 +194,7 @@ func (w *popupWatch) noteDownload() {
 		return
 	}
 	w.mu.Lock()
+	w.signalLocked()
 	w.downloads++
 	w.mu.Unlock()
 }
@@ -284,10 +301,10 @@ func targetsOnceClosed(browser *rod.Browser, id proto.TargetTargetID) (live map[
 	}
 }
 
-// closedByKey reports whether err only says that the popup closed itself on
-// keydown, which leaves the matching keyup without a target. The key was
-// delivered, so the press succeeded.
-func closedByKey(page *rod.Page, err error) bool {
+// closedAfterInput is only called after the down event succeeded. A popup
+// that closed on input may detach before Chrome acknowledges the release.
+// Confirm destruction on the parent browser, never retry the input.
+func closedAfterInput(page *rod.Page, err error) bool {
 	if !errors.Is(err, context.Canceled) {
 		return false
 	}
@@ -356,162 +373,142 @@ func TakePopup(page *rod.Page, mark uint64, wait time.Duration) *rod.Page {
 	if w == nil {
 		return nil
 	}
-	deadline := time.Now().Add(wait)
+	var timeout <-chan time.Time
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	for {
+		var changed <-chan struct{}
+		if wait > 0 {
+			changed = w.nextChange()
+		}
 		if id := w.take(page.TargetID, mark); id != "" {
 			popup, err := w.browser.PageFromTarget(id)
 			if err == nil {
 				return popup
 			}
 		}
-		if wait <= 0 || !time.Now().Before(deadline) {
+		if wait <= 0 {
 			return nil
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-changed:
+		case <-timeout:
+			return nil
+		case <-page.GetContext().Done():
+			return nil
+		}
 	}
 }
 
-func setClickPopupHint(page *rod.Page, mayPopup bool) {
+func setClickHint(page *rod.Page, hint string) {
 	if page == nil {
 		return
 	}
-	clickPopupHints.Store(page.TargetID, mayPopup)
-}
-
-// ClickPopupHint reports whether the last click actionability probe on page
-// saw target=_blank or javascript:window.open on the live element.
-func ClickPopupHint(page *rod.Page) bool {
-	if page == nil {
-		return false
-	}
-	v, ok := clickPopupHints.Load(page.TargetID)
-	return ok && v.(bool)
-}
-
-func setClickNavHint(page *rod.Page, mayNav bool) {
-	if page == nil {
+	if hint == "" || hint == "<nil>" {
+		clickHints.Delete(sessionKey(page))
 		return
 	}
-	clickNavHints.Store(page.TargetID, mayNav)
+	clickHints.Store(sessionKey(page), hint)
 }
 
-// ClickNavHint reports whether the last actionability probe saw an in-page
-// navigation (same-tab link or form submit), not a button that stays put.
-func ClickNavHint(page *rod.Page) bool {
+func clickHint(page *rod.Page) string {
 	if page == nil {
-		return false
+		return ""
 	}
-	v, ok := clickNavHints.Load(page.TargetID)
-	return ok && v.(bool)
+	v, _ := clickHints.Load(sessionKey(page))
+	hint, _ := v.(string)
+	return hint
 }
 
-func setClickDownloadHint(page *rod.Page, mayDownload bool) {
-	if page == nil {
-		return
-	}
-	clickDownloadHints.Store(page.TargetID, mayDownload)
-}
+// ClickPopupHint reports whether the last actionability probe saw a new window.
+func ClickPopupHint(page *rod.Page) bool { return clickHint(page) == "popup" }
 
-func ClickDownloadHint(page *rod.Page) bool {
-	if page == nil {
-		return false
-	}
-	v, ok := clickDownloadHints.Load(page.TargetID)
-	return ok && v.(bool)
-}
+// ClickNavHint reports whether the last actionability probe saw a same-tab link or submit.
+func ClickNavHint(page *rod.Page) bool { return clickHint(page) == "nav" }
 
-// WaitForClickDownload peeks for Browser.downloadWillBegin after a click that
-// looked like a file download. Button clicks skip this entirely.
-func WaitForClickDownload(page *rod.Page) {
-	if page == nil || !ClickDownloadHint(page) {
-		return
-	}
-	w := watcherFor(page.Browser())
-	if w == nil {
-		return
-	}
-	mark := w.downloadMark()
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for time.Now().Before(deadline) {
+func ClickDownloadHint(page *rod.Page) bool { return clickHint(page) == "download" }
+
+// Check the pre-click cursor first: Chrome can announce a download before
+// the mouse release returns.
+func (w *popupWatch) waitDownload(ctx context.Context, mark uint64) {
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		changed := w.nextChange()
 		if w.downloadMark() > mark {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// WaitForClickNavigation waits for a same-tab navigation after a click that
-// looked like a link or form submit. Button clicks return immediately.
-func WaitForClickNavigation(page *rod.Page) {
-	if page == nil || !ClickNavHint(page) {
-		return
-	}
-	timeout := 2 * time.Second
-	if remain := navTimeout(page); remain > 0 && remain < timeout {
-		timeout = remain
-	}
-	since := time.Now().UnixMilli() - 50
-	if hub := HubForPage(page); hub != nil {
-		peek := 250 * time.Millisecond
-		if peek > timeout {
-			peek = timeout
-		}
-		kind, frame := waitFrameNavigated(hub, page, since, peek)
-		if kind == navKindDocument {
-			_ = hub.WaitLifecycleSince(proto.PageLifecycleEventNameDOMContentLoaded, proto.PageFrameID(frame), "", time.Second, since)
-			StartFileChooserIntercept(page)
-		}
-		return
-	}
-	before := ""
-	if info, err := page.Info(); err == nil && info != nil {
-		before = info.URL
-	}
-	peek := 250 * time.Millisecond
-	if peek > timeout {
-		peek = timeout
-	}
-	deadline := time.Now().Add(peek)
-	for time.Now().Before(deadline) {
-		info, err := page.Info()
-		if err == nil && info != nil && info.URL != "" && info.URL != before {
-			_ = WaitForPage(page.Timeout(time.Until(deadline)), "domcontentloaded")
-			StartFileChooserIntercept(page)
+		select {
+		case <-changed:
+		case <-timer.C:
+			return
+		case <-ctx.Done():
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-type navKind int
+// WaitForClickNavigation also handles keyboard activation, which has no
+// mouse-down timestamp.
+func WaitForClickNavigation(page *rod.Page) {
+	waitForClickNavigation(page, time.Now().UnixMilli()-50)
+}
 
-const (
-	navKindNone navKind = iota
-	navKindDocument
-	navKindSameDocument
-)
-
-func waitFrameNavigated(hub *EventHub, page *rod.Page, sinceMS int64, timeout time.Duration) (navKind, string) {
-	if hub == nil || page == nil {
-		return navKindNone, ""
+func waitForClickNavigation(page *rod.Page, since int64) {
+	if page == nil || !ClickNavHint(page) || page.GetContext().Err() != nil {
+		return
 	}
-	deadline := time.Now().Add(timeout)
+	// A handler canceled the default activation and already edited the DOM.
+	// Keep waiting for real navigations, including asynchronous redirects
+	// with no immediate update and handlers that assign location themselves.
+	if watchForAction(page).check(page, "() => this.intercepted()") {
+		return
+	}
+	peek := 250 * time.Millisecond
+	if remain := navTimeout(page); remain > 0 && remain < peek {
+		peek = remain
+	}
+	ctx, cancel := context.WithTimeout(page.GetContext(), peek)
+	defer cancel()
+	if hub := HubForPage(page); hub != nil {
+		obs := hub.Observer()
+		if obs == nil {
+			return
+		}
+		nav, err := obs.waitPageEvent(ctx, since, func(e *ObserverEvent) bool {
+			return e.Event == "frameNavigated" || e.Event == "navigatedWithinDocument"
+		})
+		if err == nil && nav.Event == "frameNavigated" {
+			load, stop := context.WithTimeout(page.GetContext(), time.Second)
+			defer stop()
+			_ = hub.waitLifecycle(load, proto.PageLifecycleEventNameDOMContentLoaded, proto.PageFrameID(nav.Frame), proto.NetworkLoaderID(nav.Loader), since)
+			StartFileChooserIntercept(page)
+		}
+		return
+	}
+	// A stealth or one-shot page may have no lifecycle subscriber.
+	probe := page.Context(ctx)
+	before, err := InspectionInfo(probe)
+	if err != nil {
+		return
+	}
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		for _, e := range hub.Drain(sinceMS) {
-			if e.Kind != KindPage {
-				continue
-			}
-			switch e.Event {
-			case "frameNavigated":
-				return navKindDocument, e.Frame
-			case "navigatedWithinDocument":
-				return navKindSameDocument, e.Frame
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			info, err := InspectionInfo(probe)
+			if err == nil && info.URL != "" && info.URL != before.URL {
+				_ = WaitForPage(probe, "domcontentloaded")
+				StartFileChooserIntercept(page)
+				return
 			}
 		}
-		if !time.Now().Before(deadline) {
-			return navKindNone, ""
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 

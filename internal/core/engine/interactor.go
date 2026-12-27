@@ -60,21 +60,31 @@ func ClickElementWithButton(page *rod.Page, el *rod.Element, button proto.InputM
 	if err := EnsureActionable(el, actionBudget(page)); err != nil {
 		return fmt.Errorf("click: %w", err)
 	}
-	if HumanMode() {
-		if err := humanClick(page, el, button); err != nil {
-			return fmt.Errorf("click: %w", err)
-		}
-		settleAfterAction(page, 0)
-		WaitForClickNavigation(page)
-		WaitForClickDownload(page)
-		return nil
+	if ClickNavHint(page) && watchForAction(page) == nil {
+		var stop func()
+		page, stop = WatchAction(page)
+		defer stop()
 	}
-	if err := clickActionableElement(page, el, button); err != nil {
+	var download *popupWatch
+	var mark uint64
+	if ClickDownloadHint(page) {
+		download = watcherFor(page.Browser())
+		mark = download.downloadMark()
+	}
+	since := time.Now().UnixMilli()
+	var err error
+	if HumanMode() {
+		err = humanClick(page, el, button)
+	} else {
+		err = clickActionableElement(page, el, button)
+	}
+	if err != nil {
 		return fmt.Errorf("click: %w", err)
 	}
-	settleAfterAction(page, 0)
-	WaitForClickNavigation(page)
-	WaitForClickDownload(page)
+	waitForClickNavigation(page, since)
+	if download != nil {
+		download.waitDownload(page.GetContext(), mark)
+	}
 	return nil
 }
 
@@ -358,13 +368,13 @@ func SubmitOnElement(page *rod.Page, el *rod.Element) error {
 		return fmt.Errorf("focus before submit: %w", err)
 	}
 	if err := page.Keyboard.Type(input.Enter); err != nil {
-		if closedByKey(page, err) {
+		if closedAfterInput(page, err) {
 			return nil
 		}
 		return fmt.Errorf("submit: %w", err)
 	}
 	settleAfterAction(page, 0)
-	setClickNavHint(page, true)
+	setClickHint(page, "nav")
 	WaitForClickNavigation(page)
 	return nil
 }
@@ -479,7 +489,7 @@ func elementScreenshotFmt(el *rod.Element, fmt_ proto.PageCaptureScreenshotForma
 	if quality > 0 && fmt_ != proto.PageCaptureScreenshotFormatPng {
 		req.Quality = intPtr(quality)
 	}
-	data, err := req.Call(el.Page())
+	data, err := req.Call(el.Page().Context(el.GetContext()))
 	if err != nil {
 		return nil, fmt.Errorf("element screenshot: %w", err)
 	}
@@ -626,14 +636,14 @@ func PressKey(page *rod.Page, key string, ref string, snapshot *PageSnapshot) er
 	}
 	err := page.Keyboard.Type(k)
 	if err != nil {
-		if closedByKey(page, err) {
+		if closedAfterInput(page, err) {
 			return nil
 		}
 		return fmt.Errorf("press: %w", err)
 	}
 	switch {
 	case pressKeyMaySubmit(key):
-		setClickNavHint(page, true)
+		setClickHint(page, "nav")
 		WaitForClickNavigation(page)
 	case pressKeyMayNavigate(key):
 		settleAfterAction(page, 0)
@@ -1021,6 +1031,7 @@ func forgetSessionState(key pageSessionKey) {
 	dialogAutoOnce.Delete(key)
 	dialogAutoPolicies.Delete(key)
 	dialogAutoWaiters.Delete(key)
+	clickHints.Delete(key)
 }
 
 func forgetBrowserEventState(browser *rod.Browser) {
@@ -1028,7 +1039,7 @@ func forgetBrowserEventState(browser *rod.Browser) {
 		return
 	}
 	// Pages would attach to unrelated targets and cannot find closed ones.
-	for _, registry := range []*sync.Map{&installedPageScripts, &fileChooserOnce, &dialogAutoOnce, &dialogAutoPolicies, &dialogAutoWaiters} {
+	for _, registry := range []*sync.Map{&installedPageScripts, &fileChooserOnce, &dialogAutoOnce, &dialogAutoPolicies, &dialogAutoWaiters, &clickHints} {
 		registry.Range(func(key, _ any) bool {
 			if key.(pageSessionKey).browser == browser {
 				registry.Delete(key)

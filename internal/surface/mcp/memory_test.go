@@ -74,7 +74,7 @@ func TestSnapshotNetworkRetention(t *testing.T) {
 		if failed, _ := callTool(t, s.handleTabs, map[string]any{"action": "close", "index": index}); failed {
 			t.Fatal("closing sample tab failed")
 		}
-		if s.refs() != nil || len(s.observerNetwork()) != 0 {
+		if s.refs() != nil || len(s.observer.ObservedPreview(nil, nil).Network) != 0 {
 			t.Fatal("closed tab retained its refs or network history")
 		}
 		if sample.LoadState(&proto.PageNavigate{}) || sample.LoadState(&proto.AccessibilityGetFullAXTree{}) {

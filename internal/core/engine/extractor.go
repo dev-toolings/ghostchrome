@@ -187,7 +187,7 @@ func Extract(page *rod.Page, level ExtractLevel, selector string, includeSSR boo
 }
 
 // ExtractWithTimeout is like Extract but accepts an explicit timeout for the
-// CDP AccessibilityGetFullAXTree call. Use 0 to inherit the page's context
+// CDP accessibility reads. Use 0 to inherit the page's context
 // deadline (previous behavior).
 func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, timeout time.Duration, includeSSR bool) (*ExtractionResult, error) {
 	if err := ValidateExtractLevel(level); err != nil {
@@ -202,8 +202,23 @@ func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, tim
 		defer p.CancelTimeout()
 	}
 
-	// Get the full accessibility tree via CDP.
 	_ = proto.AccessibilityEnable{}.Call(p)
+	var scope *proto.DOMNode
+	var scopeErr error
+	if selector != "" {
+		scope, scopeErr = resolveScope(p, selector)
+		if scope != nil {
+			// Query only the matching subtree. Older CDP implementations and
+			// pruned wrappers can return no usable nodes. In that case run
+			// the original backend-ID selection on the full tree.
+			query, err := (proto.AccessibilityQueryAXTree{BackendNodeID: scope.BackendNodeID}).Call(p)
+			if err == nil && len(query.Nodes) != 0 {
+				if scoped := extractNodes(p, level, query.Nodes, scope); len(scoped.Nodes) != 0 {
+					return scoped, nil
+				}
+			}
+		}
+	}
 	result, err := proto.AccessibilityGetFullAXTree{}.Call(p)
 	if err != nil {
 		// The AX tree read can fail outright on a page stuck mid-hydration
@@ -221,92 +236,49 @@ func ExtractWithTimeout(page *rod.Page, level ExtractLevel, selector string, tim
 		return nil, fmt.Errorf("get accessibility tree: %w", err)
 	}
 
-	// Build a lookup map by node ID and find the root(s).
-	nodeMap := make(map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode, len(result.Nodes))
-	for _, n := range result.Nodes {
+	if scope != nil {
+		if scoped := extractNodes(p, level, result.Nodes, scope); len(scoped.Nodes) != 0 {
+			return scoped, nil
+		}
+		scopeErr = fmt.Errorf("selector %q %w", selector, ErrSelectorNoAXNode)
+	}
+	out := extractNodes(p, level, result.Nodes, nil)
+	if scopeErr != nil {
+		out.Warnings = append([]string{scopeFallbackWarning(scopeErr)}, out.Warnings...)
+	}
+	if len(out.Nodes) == 0 && includeSSR {
+		out.SSRPayloads = ssrFallbackPayloads(p)
+	}
+	return out, nil
+}
+
+// extractNodes builds the same tree and refs for a scoped query or a full
+// accessibility read. A scoped root can have a parent outside the response.
+func extractNodes(page *rod.Page, level ExtractLevel, nodes []*proto.AccessibilityAXNode, scope *proto.DOMNode) *ExtractionResult {
+	out := &ExtractionResult{Refs: make(map[string]ExtractedNode), Stats: ExtractionStats{TotalNodes: len(nodes)}}
+	nodeMap := make(map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode, len(nodes))
+	var roots []proto.AccessibilityAXNodeID
+	for _, n := range nodes {
 		nodeMap[n.NodeID] = n
-	}
-
-	// If selector is provided, scope to the accessibility subtrees covered by
-	// its DOM subtree. Resolution is non-fatal: a selector that matches
-	// nothing, or an element the accessibility tree pruned, degrades to the
-	// full page plus a warning, so the caller still gets the status, the
-	// console errors and the network of the page it asked about.
-	var (
-		scopeRoots []proto.AccessibilityAXNodeID
-		warnings   []string
-	)
-	if selector != "" {
-		scopeRoots, err = resolveScope(page, selector, result.Nodes, nodeMap)
-		if err != nil {
-			warnings = append(warnings, scopeFallbackWarning(err))
-		}
-	}
-
-	// Build tree from flat nodes.
-	refCounter := 0
-	stats := ExtractionStats{TotalNodes: len(result.Nodes)}
-	refs := make(map[string]ExtractedNode)
-	budget := newEnrichmentBudget()
-
-	var treeRoots []proto.AccessibilityAXNodeID
-	for _, n := range result.Nodes {
 		if n.ParentID == "" {
-			treeRoots = append(treeRoots, n.NodeID)
+			roots = append(roots, n.NodeID)
 		}
 	}
-
-	build := func(roots []proto.AccessibilityAXNodeID) []ExtractedNode {
-		refCounter = 0
-		stats = ExtractionStats{TotalNodes: len(result.Nodes)}
-		refs = make(map[string]ExtractedNode)
-		budget = newEnrichmentBudget()
-		var out []ExtractedNode
-		for _, rootID := range roots {
-			out = append(out, buildTree(page, nodeMap, rootID, level, &refCounter, refs, &stats, budget)...)
+	if scope != nil {
+		backends := make(map[proto.DOMBackendNodeID]bool)
+		collectBackendNodeIDs(scope, backends)
+		roots = scopeRootsForBackends(nodes, nodeMap, backends)
+		if len(roots) == 0 {
+			return out
 		}
-		return out
 	}
-
-	// Start at the scope roots when scoped, at the tree roots otherwise.
-	rootIDs := scopeRoots
-	if len(rootIDs) == 0 {
-		rootIDs = treeRoots
+	refCounter := 0
+	budget := newEnrichmentBudget()
+	for _, root := range roots {
+		out.Nodes = append(out.Nodes, buildTree(page, nodeMap, root, level, &refCounter, out.Refs, &out.Stats, budget)...)
 	}
-	extractedNodes := build(rootIDs)
-	frameScope := ""
-	if len(scopeRoots) > 0 {
-		frameScope = selector
-	}
-	appendIframesAt(p, frameScope, level, &extractedNodes, refs, &stats, &refCounter, &warnings, 0)
-
-	// The scope resolved but every node it holds was ignored or filtered out
-	// (an aria-hidden wrapper, a subtree with nothing named). Same deal as a
-	// selector that matches nothing: report it and hand back the whole page
-	// rather than an empty answer.
-	if len(scopeRoots) > 0 && len(extractedNodes) == 0 {
-		warnings = append(warnings, scopeFallbackWarning(fmt.Errorf("selector %q %w", selector, ErrSelectorNoAXNode)))
-		extractedNodes = build(treeRoots)
-		appendIframesAt(p, "", level, &extractedNodes, refs, &stats, &refCounter, &warnings, 0)
-	}
-
-	var ssrPayloads []SSRPayload
-	if len(extractedNodes) == 0 && includeSSR {
-		// The a11y tree came back structurally empty — typical of an
-		// SSR/hydration-driven page (Next.js, Nuxt, ...) whose real content
-		// lives in a data island rather than in rendered, named DOM nodes.
-		// Fall back to the raw HTML rather than reporting nothing. Only when
-		// the caller opted in — see includeSSR doc on Extract.
-		ssrPayloads = ssrFallbackPayloads(p)
-	}
-
-	return &ExtractionResult{
-		Nodes:       extractedNodes,
-		Refs:        refs,
-		Stats:       stats,
-		SSRPayloads: ssrPayloads,
-		Warnings:    warnings,
-	}, nil
+	appendIframesAt(page, scope, level, &out.Nodes, out.Refs, &out.Stats, &refCounter, &out.Warnings, 0)
+	return out
 }
 
 // ssrFallbackPayloads scans the page's current HTML for SSR data islands.
@@ -324,11 +296,12 @@ func ssrFallbackPayloads(page *rod.Page) []SSRPayload {
 	return ExtractSSRPayloads(html)
 }
 
-func appendIframesAt(page *rod.Page, selector string, level ExtractLevel, nodes *[]ExtractedNode, refs map[string]ExtractedNode, stats *ExtractionStats, refCounter *int, warnings *[]string, depth int) {
+func appendIframesAt(page *rod.Page, scope *proto.DOMNode, level ExtractLevel, nodes *[]ExtractedNode, refs map[string]ExtractedNode, stats *ExtractionStats, refCounter *int, warnings *[]string, depth int) {
 	if page == nil || depth >= maxIframeDepth {
 		return
 	}
-	iframes, err := frameElements(page, selector)
+	iframes, err := frameElements(page, scope)
+	defer releaseFrameElements(iframes)
 	if err != nil {
 		*warnings = append(*warnings, "frame discovery: "+err.Error())
 		return
@@ -360,7 +333,7 @@ func appendIframesAt(page *rod.Page, selector string, level ExtractLevel, nodes 
 		}
 		stampFrame(frameNodes, frame.FrameID)
 		syncFrameRefs(frameNodes, refs)
-		appendIframesAt(frame, "", level, &frameNodes, refs, stats, refCounter, warnings, depth+1)
+		appendIframesAt(frame, nil, level, &frameNodes, refs, stats, refCounter, warnings, depth+1)
 		if len(frameNodes) == 0 {
 			continue
 		}
@@ -406,43 +379,23 @@ func scopeFallbackWarning(err error) string {
 	return err.Error() + "; extracted the full page instead"
 }
 
-// resolveScope maps a CSS selector to the accessibility nodes that head the
-// matched element's subtree. It never blocks on the page's own deadline: the
-// DOM lookup gets selectorResolveTimeout of its own, so a selector that
-// matches nothing fails in well under a second instead of retrying
-// document.querySelector for as long as the page context allows.
-//
-// The element itself does not need an accessibility node. A structural <div>
-// with no role (a Next.js root, a Tailwind wrapper) is pruned from the
-// accessibility tree, yet its subtree usually holds dozens of named nodes.
-// Scoping therefore works on the DOM subtree: keep the accessibility nodes
-// whose backend DOM node belongs to it, and return the topmost ones.
-func resolveScope(
-	page *rod.Page,
-	selector string,
-	axNodes []*proto.AccessibilityAXNode,
-	nodeMap map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode,
-) ([]proto.AccessibilityAXNodeID, error) {
-	el, err := page.Timeout(selectorResolveTimeout).Element(selector)
+// resolveScope describes the first matching subtree once. Its backend IDs
+// also cover roleless wrappers and frame owners inside closed shadow roots.
+func resolveScope(page *rod.Page, selector string) (*proto.DOMNode, error) {
+	lookup := page.Timeout(selectorResolveTimeout)
+	defer lookup.CancelTimeout()
+	el, err := lookup.Element(selector)
 	if err != nil || el == nil {
 		return nil, fmt.Errorf("selector %q %w", selector, ErrSelectorNoMatch)
 	}
-
-	// Describe the whole subtree (depth -1) in one call: the backend node IDs
-	// it carries are what ties the DOM back to the accessibility tree.
-	desc, err := el.CancelTimeout().Timeout(selectorResolveTimeout).Describe(-1, true)
+	defer releaseElement(el)
+	describe := el.Context(page.GetContext()).Timeout(selectorResolveTimeout)
+	defer describe.CancelTimeout()
+	desc, err := describe.Describe(-1, true)
 	if err != nil {
 		return nil, fmt.Errorf("selector %q: describe element: %w", selector, err)
 	}
-
-	backends := map[proto.DOMBackendNodeID]bool{}
-	collectBackendNodeIDs(desc, backends)
-
-	roots := scopeRootsForBackends(axNodes, nodeMap, backends)
-	if len(roots) == 0 {
-		return nil, fmt.Errorf("selector %q %w", selector, ErrSelectorNoAXNode)
-	}
-	return roots, nil
+	return desc, nil
 }
 
 // collectBackendNodeIDs walks a described DOM subtree and records every

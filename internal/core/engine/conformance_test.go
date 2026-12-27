@@ -78,12 +78,14 @@ func TestStartEventHubIdempotent(t *testing.T) {
 	if err != nil || h1 == nil {
 		t.Fatalf("start: %v %v", h1, err)
 	}
-	h2, err := StartEventHub(page)
+	request, cancel := page.WithCancel()
+	defer cancel()
+	h2, err := StartEventHub(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h1 != h2 {
-		t.Fatal("expected the same hub for the same page")
+	if h1 != h2 || HubForPage(request) != h1 {
+		t.Fatal("request clones must share the original CDP session observer")
 	}
 	h1.Stop()
 }

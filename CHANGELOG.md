@@ -5,6 +5,30 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
+### Added
+- MCP `snapshot` accepts `compact: true` to return refs inline and list only
+  failed requests. The default response and JSONL protocol are unchanged.
+
+### Changed
+- Scoped snapshots query the selected accessibility subtree first. They keep
+  frame routing and fall back to full-tree filtering when needed.
+- Quiet ref actions wait for delayed changes before their single extraction.
+  Clicks reuse lifecycle events, and intercepted links can finish as soon as
+  the page handles the click and updates its DOM.
+- Visible stationary controls use the current frame for the first stability
+  sample. Chrome still checks for clipping and verifies the pointer target.
+- MCP sessions coordinate cold starts per profile, reuse a single target
+  probe on healthy tabs and read bounded event history once per snapshot.
+- CI checks CDP call counts, observer allocations, cleanup and snapshot size.
+
+### Fixed
+- OAuth popups that close while acknowledging a click return to the opener
+  without repeating the action. Closing a CDP session clears its click hints.
+- Pointer actions release the remote hit-test node after each check. Canceling
+  an action during observer setup still lets the client detach its listeners.
+
 ## [0.9.3] - 2026-12-27
 
 ### Fixed

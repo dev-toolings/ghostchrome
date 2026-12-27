@@ -13,21 +13,28 @@ const maxIframeDepth = 3
 // frameElements walks one document, including closed shadow roots. CSS queries
 // cannot see these hosts' contents. Stop at frame owners: child documents must
 // be inspected through their own frame/session, never through the parent DOM.
-func frameElements(page *rod.Page, selector string) ([]*rod.Element, error) {
-	var root *proto.DOMNode
-	if selector != "" || page.IsIframe() {
-		if selector == "" {
-			selector = "html"
-		}
-		el, err := page.Element(selector)
+func frameElements(page *rod.Page, root *proto.DOMNode) ([]*rod.Element, error) {
+	if root == nil && page.IsIframe() {
+		el, err := page.Element("html")
 		if err != nil {
 			return nil, err
 		}
+		defer releaseElement(el)
 		root, err = el.Describe(-1, true)
 		if err != nil {
 			return nil, err
 		}
-	} else {
+	} else if root == nil {
+		// Avoid transferring the entire DOM of a frame-free page. A remote
+		// iframe can be absent from this renderer's frame tree, so also
+		// check for iframe targets. Uncertainty keeps the full DOM walk.
+		tree, err := (proto.PageGetFrameTree{}).Call(page)
+		if err == nil && tree.FrameTree != nil && len(tree.FrameTree.ChildFrames) == 0 {
+			frames, err := (proto.TargetGetTargets{Filter: proto.TargetTargetFilter{{Type: "iframe"}}}).Call(page)
+			if err == nil && len(frames.TargetInfos) == 0 {
+				return nil, nil
+			}
+		}
 		depth := -1
 		doc, err := (proto.DOMGetDocument{Depth: &depth, Pierce: true}).Call(page)
 		if err != nil {
@@ -60,6 +67,12 @@ func frameElements(page *rod.Page, selector string) ([]*rod.Element, error) {
 	}
 	err := walk(root)
 	return elements, err
+}
+
+func releaseFrameElements(elements []*rod.Element) {
+	for _, el := range elements {
+		releaseElement(el)
+	}
 }
 
 // framePage preserves Rod's frame geometry for in-process frames. An OOPIF

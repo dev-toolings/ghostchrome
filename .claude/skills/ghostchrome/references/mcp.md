@@ -12,6 +12,11 @@ metadata, console/network observations, and a compact accessibility tree with
 refs. Use a fresh snapshot after navigation, a route transition, a modal, or a
 DOM-changing interaction.
 
+When the connected server advertises `compact` and you only need actionable
+refs and failures, pass `{"compact":true}` to `snapshot`. Read refs inline in
+`dom.nodes`. Use the default response for the full network list or `dom.refs`.
+On the current page, add `selector` to limit extraction to one subtree.
+
 The 20-tool surface is:
 
 ```text

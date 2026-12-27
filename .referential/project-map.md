@@ -45,7 +45,9 @@ The main `internal/core/engine/` split is:
 - Browser lifecycle: `internal/core/engine/browser.go`, session/context/profile helpers.
 - Navigation and waiting: `internal/core/engine/navigator.go`, `internal/core/engine/wait.go`,
   `internal/core/engine/locator_wait.go`.
-- Extraction: `internal/core/engine/extractor.go`, DOM fallback, SSR/RSC extractors.
+- Extraction: `internal/core/engine/extractor.go` queries scoped AX subtrees
+  with a full-tree fallback. `action_watch.go` and `mutation.go` coordinate the
+  quiet-action wait and post-action diff.
 - Frames: `internal/core/engine/frames.go`, shared discovery through closed shadow
   roots and CDP session routing for same-process and out-of-process frames.
 - Interaction: `internal/core/engine/interactor.go`, drag, drop, touch, human mode;
@@ -90,6 +92,8 @@ Intentional divergences exist. Do not treat them as drift without checking the
 catalog comments:
 
 - `snapshot` is MCP-only because it bundles navigate, extract, and errors.
+  `internal/surface/mcp/tools.go` renders its optional compact response.
+  `internal/core/engine/preview.go` projects the active observer history once.
 - `done` is AI-only and has no CDP side effect.
 - `wait_for` is MCP-only, while JSONL uses `wait`.
 - `fill`, `init`, and `close` are JSONL-only lifecycle/convenience ops.

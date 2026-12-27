@@ -19,6 +19,9 @@ type NetworkEntry struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// Failed keeps the summary and compact network list in agreement.
+func (n NetworkEntry) Failed() bool { return n.Status >= 400 || n.Error != "" }
+
 // PreviewResult is the all-in-one dev report for a page.
 type PreviewResult struct {
 	PageInfo *PageInfo         `json:"page"`
@@ -37,6 +40,53 @@ type PreviewSummary struct {
 	InteractiveCount int `json:"interactive_count"`
 }
 
+// ObservedPreview projects the current page's bounded history directly into
+// a snapshot. Read it once under the lock so errors, requests and totals refer
+// to the same instant, without copying headers, bodies or unrelated events.
+func (o *Observer) ObservedPreview(info *PageInfo, dom *ExtractionResult) *PreviewResult {
+	out := &PreviewResult{PageInfo: info, DOM: dom}
+	if dom != nil {
+		out.Summary.InteractiveCount = dom.Stats.InteractiveCount
+	}
+	if o == nil {
+		return out
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out.Errors = []ErrorEntry{}
+	out.Network = make([]NetworkEntry, 0, min(o.stats.Net, len(o.allEvts)))
+	for _, part := range o.historyLocked() {
+		for i := range part {
+			e := &part[i]
+			switch e.Kind {
+			case KindConsole, KindError:
+				switch e.Level {
+				case "warning":
+					out.Summary.WarningCount++
+				case "error":
+					out.Summary.ErrorCount++
+				default:
+					continue
+				}
+				out.Errors = append(out.Errors, ErrorEntry{
+					Type: "console", Level: e.Level, Message: e.Text, Source: e.Source, TimeMs: e.TS,
+				})
+			case KindNet:
+				entry := NetworkEntry{
+					Method: e.Method, URL: e.URL, Status: e.Status, Size: int(e.Size),
+					TimeMs: e.DurationMs, MimeType: e.MimeType, Error: e.Failed,
+				}
+				out.Network = append(out.Network, entry)
+				if entry.Failed() {
+					out.Summary.FailedRequests++
+				}
+			}
+		}
+	}
+	out.Summary.TotalRequests = len(out.Network)
+	return out
+}
+
 // Preview performs a full page analysis: navigate + collect errors + collect network + extract DOM.
 func Preview(page *rod.Page, url string, waitStrategy string, extractLevel ExtractLevel, afterNavigate func(*rod.Page) error, stealth bool) (*PreviewResult, error) {
 	errorCollector := NewErrorCollector(page)
@@ -46,7 +96,7 @@ func Preview(page *rod.Page, url string, waitStrategy string, extractLevel Extra
 	requestTracker.listen(page)
 	defer requestTracker.close()
 
-	info, err := Navigate(page, url, waitStrategy)
+	info, err := navigateTracked(page, url, waitStrategy, requestTracker)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +131,7 @@ func Preview(page *rod.Page, url string, waitStrategy string, extractLevel Extra
 
 	failedReqs := 0
 	for _, n := range network {
-		if n.Status >= 400 || n.Error != "" {
+		if n.Failed() {
 			failedReqs++
 		}
 	}

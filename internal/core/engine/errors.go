@@ -231,7 +231,7 @@ func CollectErrors(page *rod.Page, url string, waitStrategy string, afterNavigat
 	defer requestTracker.close()
 
 	if url != "" {
-		if _, err := Navigate(page, url, waitStrategy); err != nil {
+		if _, err := navigateTracked(page, url, waitStrategy, requestTracker); err != nil {
 			return nil, err
 		}
 		if afterNavigate != nil {

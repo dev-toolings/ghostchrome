@@ -174,3 +174,44 @@ func TestPointerPointWaitsForATransientCover(t *testing.T) {
 		t.Fatalf("events = %q, want veiled", got)
 	}
 }
+
+func TestPointerStabilityAndClipping(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	_, page := newIsolatedPage(t)
+	doc := `<div style="height:40px;overflow:auto"><div style="height:120px"></div>
+		<button onclick="window.log.push(event.isTrusted)">Click</button></div>
+		<script>window.log = []</script>`
+	if _, err := Navigate(page, dataURL(doc), "load"); err != nil {
+		t.Fatal(err)
+	}
+	el, err := page.Element("button")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseElement(el)
+	for _, style := range []string{"visibility:hidden", "position:absolute;top:200vh", ""} {
+		if _, err := el.Eval(`style => {
+			this.style.cssText = style;
+			if (!style) this.animate([{opacity:1}, {opacity:0.7}], {duration:1000,iterations:Infinity});
+		}`, style); err != nil {
+			t.Fatal(err)
+		}
+		if stableInViewport(page, el) {
+			t.Fatalf("accepted hidden, offscreen or animating control with style %q", style)
+		}
+	}
+	if _, err := el.Eval(`() => this.getAnimations().forEach(a => a.cancel())`); err != nil {
+		t.Fatal(err)
+	}
+	if !stableInViewport(page, el) {
+		t.Fatal("stationary box within the viewport should use the short stability check")
+	}
+	if err := pointerClick(page, el, proto.InputMouseButtonLeft, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := pointerLog(t, page); got != "true" {
+		t.Fatalf("click inside scroller = %q, want one trusted click", got)
+	}
+}

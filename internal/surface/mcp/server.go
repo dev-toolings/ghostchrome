@@ -419,36 +419,31 @@ func (s *Server) ensurePageLocked() (*engine.Browser, *rod.Page, error) {
 		engine.TouchSessionLease(s.opts.SessionName)
 	}
 	if s.page != nil && s.browser != nil {
+		// Target metadata proves both the browser and the tab are reachable.
+		// Probe the browser separately only to decide how to recover a failure.
+		_, targetErr := engine.InspectionInfo(s.page)
+		if targetErr == nil {
+			s.browser.PruneClosedTabs()
+			return s.browser, s.page, nil
+		}
 		relaunchReason := "chrome is unresponsive"
-		if browserAlive := s.browser.Alive(alivenessProbeTimeout); browserAlive {
-			// Browser.getVersion only proves that Chrome is reachable. A closed
-			// target leaves the browser alive while the cached rod.Page becomes
-			// unusable, which used to make every subsequent MCP call reuse the
-			// dead target forever. Probe the target itself before returning it.
-			if _, err := engine.InspectionInfo(s.page); err == nil {
-				s.browser.PruneClosedTabs()
-				return s.browser, s.page, nil
-			} else {
-				reason := fmt.Sprintf("page target %s unavailable: %v", s.page.TargetID, err)
-				s.recordRecoveryLocked(reason)
-				fmt.Fprintf(os.Stderr, "[ghostchrome mcp] %s — recovering page on the existing browser\n", reason)
-				if page, recoverErr := s.recoverPageLocked(s.browser, s.page); recoverErr == nil {
-					return s.browser, page, nil
-				} else {
-					s.recordRecoveryLocked(fmt.Sprintf("%s; same-browser recovery failed: %v", reason, recoverErr))
-					relaunchReason = fmt.Sprintf("%s; relaunching browser", reason)
-					fmt.Fprintf(os.Stderr, "[ghostchrome mcp] same-browser page recovery failed: %v\n", recoverErr)
-				}
-				// The target is gone and no replacement page could be resolved.
-				// Fall through to the existing full browser reconnect path.
+		if s.browser.Alive(alivenessProbeTimeout) {
+			reason := fmt.Sprintf("page target %s unavailable: %v", s.page.TargetID, targetErr)
+			s.recordRecoveryLocked(reason)
+			fmt.Fprintf(os.Stderr, "[ghostchrome mcp] %s, recovering page on the existing browser\n", reason)
+			page, err := s.recoverPageLocked(s.browser, s.page)
+			if err == nil {
+				return s.browser, page, nil
 			}
+			relaunchReason = fmt.Sprintf("%s; same-browser recovery failed: %v", reason, err)
+			s.recordRecoveryLocked(relaunchReason)
 		} else {
 			s.recordRecoveryLocked("browser is unresponsive")
 		}
 		// Relaunch invalidates refs (@1, @2) from earlier snapshots;
 		// closeLocked drops the snapshot so ref-based tools tell the agent
 		// to re-snapshot instead of clicking into the void.
-		fmt.Fprintf(os.Stderr, "[ghostchrome mcp] %s — relaunching a fresh browser\n", relaunchReason)
+		fmt.Fprintf(os.Stderr, "[ghostchrome mcp] %s, relaunching a fresh browser\n", relaunchReason)
 		s.closeLocked()
 		b, page, err := s.launchPageLocked()
 		if err != nil {
@@ -620,22 +615,29 @@ func (s *Server) openBrowserLocked(bopts engine.BrowserOpts) (*engine.Browser, e
 		// starting: give it the grace period before deciding.
 		busy = engine.CheckProfileAvailable(dir)
 	}
-	switch {
-	case busy == nil:
-		b, err := engine.NewBrowserWith(bopts)
-		if err == nil {
-			return b, nil
+	if busy == nil {
+		var launched *engine.Browser
+		err := engine.WithProfileStartup(dir, func() error {
+			// A concurrent cold start may already have launched the owner.
+			if busy = engine.CheckProfileAvailableNow(dir); busy != nil {
+				return nil
+			}
+			var launchErr error
+			launched, launchErr = engine.NewBrowserWith(bopts)
+			return launchErr
+		})
+		if launched != nil && err == nil {
+			return launched, nil
 		}
-		// Another server may have taken the profile between the check and the
-		// launch: the losing Chrome exits at once. Join the winner if there is
-		// one, otherwise report the launch failure itself.
-		if engine.CheckProfileAvailableNow(dir) != nil {
-			if joined, joinErr := s.joinProfileLocked(dir, bopts, profileJoinWait); joinErr == nil {
-				return joined, nil
+		if err != nil {
+			// A different launcher (including older MCP versions) may still
+			// have won Chrome's own profile lock.
+			if busy = engine.CheckProfileAvailableNow(dir); busy == nil {
+				return nil, fmt.Errorf("browser: %w", err)
 			}
 		}
-		return nil, fmt.Errorf("browser: %w", err)
-	case errors.Is(busy, engine.ErrProfileOtherHost):
+	}
+	if errors.Is(busy, engine.ErrProfileOtherHost) {
 		return nil, fmt.Errorf("user-profile %q: %w; set GHOSTCHROME_ISOLATED=true or another GHOSTCHROME_PROFILE", s.opts.UserProfile, busy)
 	}
 	b, err := s.joinProfileLocked(dir, bopts, profileJoinWait)
