@@ -293,3 +293,75 @@ func TestObserver_StopDrainsGoroutines(t *testing.T) {
 func TestObserver_Integration(t *testing.T) {
 	t.Skip("integration test requires Chrome; run manually with ghostchrome serve")
 }
+
+func TestObserverHistoryCost(t *testing.T) {
+	o := NewObserver(nil, ObserverOpts{History: 1000, BufferSize: 1})
+	for i := range 1000 {
+		o.emit(ObserverEvent{Kind: KindNet, TS: int64(i)})
+	}
+	var next int64 = 1000
+	if n := testing.AllocsPerRun(100, func() {
+		o.emit(ObserverEvent{Kind: KindNet, TS: next})
+		next++
+	}); n != 0 {
+		t.Fatalf("steady-state event admission allocated %v times per event", n)
+	}
+	if n := testing.AllocsPerRun(10, func() {
+		events := o.Drain(0)
+		if len(events) != 1000 || events[0].TS != next-1000 || events[999].TS != next-1 {
+			t.Fatal("event order changed after wrapping")
+		}
+		events[0].TS = -1
+	}); n > 1 {
+		t.Fatalf("reading history allocated %v times, want one independent slice", n)
+	}
+}
+
+func TestPageEventWait(t *testing.T) {
+	o := NewObserver(nil, ObserverOpts{History: 4})
+	h := &EventHub{obs: o}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for _, e := range []ObserverEvent{
+		{TS: 99, Frame: "main", Loader: "next"},
+		{TS: 101, Frame: "frame", Loader: "next"},
+		{TS: 102, Frame: "main", Loader: "previous"},
+	} {
+		e.Kind, e.Event = KindPage, "load"
+		o.emit(e)
+	}
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	if err := h.waitLifecycle(canceled, "load", "main", "next", 100); err != context.Canceled {
+		t.Fatalf("matched a stale or unrelated event: %v", err)
+	}
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- h.waitLifecycle(ctx, "load", "main", "next", 100) }()
+	}
+	o.emit(ObserverEvent{Kind: KindPage, Event: "load", TS: 103, Frame: "main", Loader: "next"})
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(o.Drain(103)) != 1 {
+		t.Fatal("lifecycle wait consumed an event")
+	}
+}
+
+func TestObservedPreviewWrappedHistory(t *testing.T) {
+	o := NewObserver(nil, ObserverOpts{History: 5})
+	o.emit(ObserverEvent{Kind: KindNet, URL: "/evicted", Status: 500})
+	o.emit(ObserverEvent{Kind: KindConsole, Level: "warning", Text: "warning"})
+	o.emit(ObserverEvent{Kind: KindNet, URL: "/ok", Status: 200})
+	o.emit(ObserverEvent{Kind: KindError, Level: "error", Text: "error"})
+	o.emit(ObserverEvent{Kind: KindNet, URL: "/missing", Status: 404})
+	o.emit(ObserverEvent{Kind: KindNet, URL: "/broken", Failed: "offline"})
+	got := o.ObservedPreview(nil, &ExtractionResult{Stats: ExtractionStats{InteractiveCount: 2}})
+	if got.Summary != (PreviewSummary{TotalRequests: 3, FailedRequests: 2, WarningCount: 1, ErrorCount: 1, InteractiveCount: 2}) ||
+		len(got.Network) != 3 || got.Network[0].URL != "/ok" || got.Network[2].Error != "offline" ||
+		len(got.Errors) != 2 || got.Errors[0].Message != "warning" || got.Errors[1].Message != "error" {
+		t.Fatal("observer summary and visible history diverged")
+	}
+}

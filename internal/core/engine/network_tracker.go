@@ -14,6 +14,7 @@ type requestTracker struct {
 	mainDocumentRequestID proto.NetworkRequestID
 	mainFrameID           proto.PageFrameID
 	cancel                func()
+	done                  chan struct{}
 }
 
 type trackedRequest struct {
@@ -114,13 +115,18 @@ func (t *requestTracker) listen(page *rod.Page) {
 			}
 		},
 	)
-	go wait()
+	t.done = make(chan struct{})
+	go func() {
+		defer close(t.done)
+		wait()
+	}()
 }
 
 func (t *requestTracker) close() {
 	if t.cancel != nil {
 		t.cancel()
 		t.cancel = nil
+		<-t.done
 	}
 }
 

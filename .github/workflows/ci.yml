@@ -62,6 +62,10 @@ jobs:
       - uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
+      - name: Check CDP call counts, event history allocations and snapshot size
+        run: >-
+          go test -count=1 -v ./internal/core/engine ./internal/surface/mcp
+          -run '^Test(BrowserWorkBudget|ObserverHistoryCost|CompactSnapshotBudget|CompactSnapshotRefs|ActionWatchCleanup|PopupLostMouseRelease)$'
       # The release gate is the real 10k-op loop, not the 20-op developer
       # default used by the ordinary integration suite.
       - run: GHOSTCHROME_CONFORMANCE_OPS=10000 go test ./internal/core/engine -run TestConformanceCoreLoop -count=1 -timeout 30m

@@ -87,6 +87,20 @@ const profileTenantsDir = ".ghostchrome-tenants"
 
 var profileTenantSeq atomic.Uint64
 
+// WithProfileStartup serializes the availability check and cold launch across
+// MCP processes. A separate lock lets an existing browser release its leases
+// while another caller waits for Chrome's profile lock to disappear.
+func WithProfileStartup(profileDir string, start func() error) error {
+	if profileDir == "" {
+		return errors.New("no profile directory")
+	}
+	dir := filepath.Join(profileDir, profileTenantsDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return lockContinuousLog(filepath.Join(dir, "startup"), start)
+}
+
 // RegisterProfileTenant records that this process works in a Chrome another
 // server launched on profileDir. The returned function drops the lease; it is
 // safe to call more than once. A lease left behind by a killed process stops

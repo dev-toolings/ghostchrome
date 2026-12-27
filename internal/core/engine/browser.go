@@ -1057,6 +1057,14 @@ func (b *Browser) SaveSnapshot(page *rod.Page, result *ExtractionResult) error {
 	if err != nil {
 		return err
 	}
+	return b.saveSnapshot(page, snapshot)
+}
+
+// saveSnapshot stores an already built snapshot with SSR payloads excluded.
+func (b *Browser) saveSnapshot(page *rod.Page, snapshot *PageSnapshot) error {
+	if !b.connected || b.state == nil {
+		return nil
+	}
 	b.state.Snapshots[snapshot.TargetID] = *snapshot
 	b.state.CurrentTargetID = snapshot.TargetID
 	// MCP snapshots use a request clone. Keep the durable handle for this tab.

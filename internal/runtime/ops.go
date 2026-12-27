@@ -146,6 +146,12 @@ func (s *Session) opRef(raw json.RawMessage, op string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	mode := snapshotModeFromArgs(raw)
+	if mode == engine.SnapshotModeDiff {
+		var stop func()
+		page, stop = engine.WatchAction(page)
+		defer stop()
+	}
 	prev := s.currentSnapshot(b, page)
 	var popupMark uint64
 	if op == "click" {
@@ -184,7 +190,7 @@ func (s *Session) opRef(raw json.RawMessage, op string) (any, error) {
 			page = popup
 		}
 	}
-	return s.mutationResult(b, page, prev, snapshotModeFromArgs(raw))
+	return s.mutationResult(b, page, prev, mode)
 }
 
 // opCheck ticks (checked=true) or unticks (checked=false) a checkbox/radio.

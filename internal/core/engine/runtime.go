@@ -88,7 +88,7 @@ func (r *Runtime) ensureHub(page *rod.Page) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.hub != nil && r.hub.page == page {
+	if r.hub != nil && sessionKey(r.hub.page) == sessionKey(page) {
 		return
 	}
 	if r.hub != nil {

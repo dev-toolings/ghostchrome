@@ -86,3 +86,24 @@ func TestDialogRegistryAcrossRequestClones(t *testing.T) {
 		}
 	}
 }
+
+func TestClickHintsCloseWithSession(t *testing.T) {
+	browser := rod.New()
+	one := browser.PageFromSession("one")
+	two := browser.PageFromSession("two")
+	defer forgetBrowserEventState(browser)
+	setClickHint(one, "nav")
+	setClickHint(two, "popup")
+	request := browser.PageFromSession("one")
+	if !ClickNavHint(request) || ClickNavHint(two) {
+		t.Fatal("click hint did not follow its CDP session")
+	}
+	forgetPageEventState(one)
+	if ClickNavHint(request) || !ClickPopupHint(two) {
+		t.Fatal("closing one session did not release exactly its own hint")
+	}
+	forgetBrowserEventState(browser)
+	if ClickPopupHint(two) {
+		t.Fatal("closed browser retained a click hint")
+	}
+}

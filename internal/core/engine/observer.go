@@ -111,11 +111,13 @@ type Observer struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu      sync.Mutex
-	pending map[proto.NetworkRequestID]*pendingNet
-	allEvts []ObserverEvent // bounded ring for Drain
-	stats   ObserverStats
-	closing bool
+	mu          sync.Mutex
+	pending     map[proto.NetworkRequestID]*pendingNet
+	allEvts     []ObserverEvent // bounded ring for Drain
+	oldest      int
+	pageChanged chan struct{} // broadcast only while a lifecycle wait is armed
+	stats       ObserverStats
+	closing     bool
 
 	stopOnce sync.Once
 	stopped  chan struct{}
@@ -228,12 +230,53 @@ func (o *Observer) Drain(afterMs int64) []ObserverEvent {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	var out []ObserverEvent
-	for _, e := range o.allEvts {
-		if e.TS >= afterMs {
-			out = append(out, e)
+	if afterMs == 0 && len(o.allEvts) != 0 {
+		out = make([]ObserverEvent, 0, len(o.allEvts))
+	}
+	for _, part := range o.historyLocked() {
+		for i := range part {
+			if part[i].TS >= afterMs {
+				out = append(out, part[i])
+			}
 		}
 	}
 	return out
+}
+
+// historyLocked returns the ring in arrival order, even after it wraps.
+// Neither slice may outlive the lock.
+func (o *Observer) historyLocked() [2][]ObserverEvent {
+	return [2][]ObserverEvent{o.allEvts[o.oldest:], o.allEvts[:o.oldest]}
+}
+
+// waitPageEvent checks history and arms the next wakeup under one lock.
+// A waiter never consumes another client's event or copies the network log.
+func (o *Observer) waitPageEvent(ctx context.Context, sinceMS int64, match func(*ObserverEvent) bool) (ObserverEvent, error) {
+	for {
+		o.mu.Lock()
+		for _, part := range o.historyLocked() {
+			for i := range part {
+				e := &part[i]
+				if e.Kind == KindPage && e.TS >= sinceMS && match(e) {
+					found := *e
+					o.mu.Unlock()
+					return found, nil
+				}
+			}
+		}
+		if o.pageChanged == nil {
+			o.pageChanged = make(chan struct{})
+		}
+		changed := o.pageChanged
+		o.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ObserverEvent{}, ctx.Err()
+		case <-o.stopped:
+			return ObserverEvent{}, context.Canceled
+		case <-changed:
+		}
+	}
 }
 
 // WriteNDJSON streams events from the channel to w as NDJSON until ctx is done
@@ -286,10 +329,13 @@ func (o *Observer) emit(evt ObserverEvent) bool {
 		}
 		return false
 	}
-	// Record in history
-	o.allEvts = append(o.allEvts, evt)
-	if limit := o.historyLimit(); limit > 0 && len(o.allEvts) > limit {
-		o.allEvts = append([]ObserverEvent(nil), o.allEvts[len(o.allEvts)-limit:]...)
+	// Overwrite only the evicted entry. Copying the full history on every
+	// event made long-lived sessions allocate in proportion to the limit.
+	if len(o.allEvts) < o.historyLimit() {
+		o.allEvts = append(o.allEvts, evt)
+	} else {
+		o.allEvts[o.oldest] = evt
+		o.oldest = (o.oldest + 1) % len(o.allEvts)
 	}
 	// Update stats
 	switch evt.Kind {
@@ -301,6 +347,10 @@ func (o *Observer) emit(evt ObserverEvent) bool {
 		o.stats.Error++
 	case KindPage:
 		o.stats.Page++
+		if o.pageChanged != nil {
+			close(o.pageChanged)
+			o.pageChanged = nil
+		}
 	}
 	o.stats.Total++
 

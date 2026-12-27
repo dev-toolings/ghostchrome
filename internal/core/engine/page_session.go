@@ -83,7 +83,7 @@ func pageForFrameAt(page *rod.Page, frame proto.PageFrameID, depth int) *rod.Pag
 	if frame == "" || page.FrameID == frame {
 		return page
 	}
-	iframes, err := frameElements(page, "")
+	iframes, err := frameElements(page, nil)
 	if err != nil {
 		return nil
 	}
@@ -110,6 +110,7 @@ func liveElementFromBackend(page *rod.Page, nodeID proto.DOMBackendNodeID) (*rod
 	src := page
 	if page != nil {
 		src = page.Timeout(250 * time.Millisecond)
+		defer src.CancelTimeout()
 	}
 	el, err := src.ElementFromNode(&proto.DOMNode{BackendNodeID: nodeID})
 	if err != nil {
@@ -120,10 +121,11 @@ func liveElementFromBackend(page *rod.Page, nodeID proto.DOMBackendNodeID) (*rod
 	// treating it as a successful semantic resolution; otherwise ResolveRef
 	// may silently hand callers a dead element and skip the role/name fallback.
 	connected, err := el.Eval(`() => this.isConnected`)
-	if err != nil {
-		return nil, err
-	}
-	if connected == nil || connected.Value.Val() != true {
+	if err != nil || connected == nil || connected.Value.Val() != true {
+		releaseElement(el)
+		if err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("element is detached")
 	}
 	if page != nil {
@@ -145,6 +147,11 @@ func resolveByRoleNameNth(page *rod.Page, role, name string, nth int) (*rod.Elem
 		matches = full
 	}
 	idx, err := chooseSemanticMatch(len(matches), nth)
+	for i, match := range matches {
+		if err != nil || i != idx {
+			releaseElement(match)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -307,9 +314,7 @@ func checkActionable(el *rod.Element) error {
 	}
 	reason := strings.TrimSpace(fmt.Sprint(res.Value.Val()))
 	if reason == "" || reason == "<nil>" || reason == "popup" || reason == "nav" || reason == "download" {
-		setClickPopupHint(el.Page(), reason == "popup")
-		setClickNavHint(el.Page(), reason == "nav")
-		setClickDownloadHint(el.Page(), reason == "download")
+		setClickHint(el.Page(), reason)
 		return nil
 	}
 	if strings.HasPrefix(reason, "covered by") {
@@ -338,7 +343,11 @@ func EnsureActionable(el *rod.Element, timeout time.Duration) error {
 		if isPermanentActionError(last) {
 			return fmt.Errorf("actionability: %w", last)
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-el.GetContext().Done():
+			return el.GetContext().Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if last == nil {
 		last = fmt.Errorf("element not actionable")
@@ -362,6 +371,7 @@ func withSemanticRetry(page *rod.Page, ref string, snapshot *PageSnapshot, fn fu
 	if err != nil {
 		return err
 	}
+	defer releaseElement(el)
 	err = fn(el)
 	if err == nil || !isDetachedActionError(err) {
 		return err
@@ -382,6 +392,7 @@ func withSemanticRetry(page *rod.Page, ref string, snapshot *PageSnapshot, fn fu
 	if rerr != nil {
 		return fmt.Errorf("%w: ref %s", rerr, parsed)
 	}
+	defer releaseElement(replaced)
 	return fn(replaced)
 }
 

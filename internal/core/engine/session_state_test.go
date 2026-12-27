@@ -76,3 +76,14 @@ func TestSetVideoStateRestoresInMemoryStateWhenPersistenceFails(t *testing.T) {
 		t.Fatalf("VideoState() = %#v, want %#v", got, previous)
 	}
 }
+
+func TestRefOrdinalsForSparseSnapshots(t *testing.T) {
+	refs := assignRefSnapshots(map[string]ExtractedNode{
+		"@12": {BackendNodeID: 12, Role: "button", Name: "Next"},
+		"@2":  {BackendNodeID: 2, Role: "button", Name: " next "},
+		"@9":  {BackendNodeID: 9, Role: "button", Name: "NEXT"},
+	})
+	if refs["@2"].Nth != 0 || refs["@9"].Nth != 1 || refs["@12"].Nth != 2 {
+		t.Fatal("sparse refs lost their numeric order")
+	}
+}

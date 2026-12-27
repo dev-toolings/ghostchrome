@@ -90,6 +90,12 @@ the session test on Rod upgrades. `internal/core/engine/rod_state.go` depends
 on the pinned version's private cache keys to evict detached sessions.
 Measure process memory separately on the target operating system.
 
+The `conformance-10k` CI job also runs the browser work and payload checks.
+With Chrome available, reproduce them with
+`go test -count=1 -v ./internal/core/engine ./internal/surface/mcp -run '^Test(BrowserWorkBudget|ObserverHistoryCost|CompactSnapshotBudget|CompactSnapshotRefs|ActionWatchCleanup|PopupLostMouseRelease)$'`.
+These tests count CDP calls, allocations, output bytes and live resources.
+Wall-clock measurements belong in separate runs on the target machine.
+
 | Change type | Minimum validation |
 |---|---|
 | README or docs only | Read rendered markdown or inspect diff. |

@@ -35,6 +35,7 @@ func WaitForPage(page *rod.Page, waitStrategy string) error {
 		target := page
 		if timeout := navTimeout(page); timeout > 0 {
 			target = page.Timeout(timeout)
+			defer target.CancelTimeout()
 		}
 		target.WaitRequestIdle(500*time.Millisecond, nil, nil, nil)()
 		return nil

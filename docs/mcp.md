@@ -66,7 +66,7 @@ The standalone `ghostchrome-mcp` binary follows Playwright MCP defaults:
 | `GHOSTCHROME_ISOLATED` | `false` | `true` uses a throwaway profile. Conflicts with an explicit `GHOSTCHROME_PROFILE`. |
 
 Several MCP servers can use one profile at the same time, for example one per
-agent session. Two Chromes cannot open the same profile, so the first server to
+agent session. A per-profile startup lock serializes cold starts. The first server to
 need it launches Chrome and owns the process, and every later server joins that
 Chrome (through the `DevToolsActivePort` file of the profile) and works in a
 window of its own. Cookies and logins are shared. Each server tracks the
@@ -105,7 +105,13 @@ A click that opens a popup continues in that popup. When the popup closes
 itself, as OAuth consent windows do, the server returns to the page that opened
 it and the tool result says so. A popup that opens later, after a script waited
 for a response, is not selected automatically: the next `snapshot` of its opener
-gives its tab index for `tabs switch`.
+gives its tab index for `tabs switch`. If a known popup closes before Chrome
+acknowledges a mouse release, Ghostchrome confirms the target is gone before
+treating the input as delivered. It does not repeat the click.
+
+The active tab normally needs one target probe per call. A failed probe
+triggers a separate browser check so a closed tab can be replaced without
+restarting a healthy browser. A new browser invalidates old refs.
 
 Every tool call has a 2-minute deadline (longer for an `eval` that asks for
 more), so a wait that never resolves fails instead of blocking the calls
@@ -156,6 +162,19 @@ test permit it. A closed shadow host is not itself evidence of an overlay.
 | `wait` | enum | `domcontentloaded` | One of `domcontentloaded`, `load`, `stable`, `idle`, `none`. `stable` and `idle` are best effort and never block past their cap (10 s for `stable`). |
 | `level` | enum | `content` | DOM depth: `skeleton` (interactive only), `content` (adds text), `full` (everything named). |
 | `selector` | string | — | Optional CSS scope for the DOM extract: the subtree of the first match, even when that element carries no accessibility role. A selector that matches nothing, or whose subtree holds no accessibility node, returns the full page and a `warnings` entry in `dom` instead of failing. Applies only when `url` is omitted. |
+| `compact` | boolean | `false` | Keep refs inline on nodes and omit `dom.refs`. Include only failed requests in `network`. |
+
+For example, `{"selector":"#cart","compact":true}` reads the first matching
+subtree on the current page. Chrome can return just that accessibility
+subtree. If the query is unavailable, Ghostchrome filters the full tree.
+`dom.stats.total_nodes` counts accessibility nodes read for the result, so
+a scoped query can report a smaller total than a full-page extraction.
+
+The compact response keeps the header, page metadata, console entries, node
+tree, stats, warnings and summary. A failed request has an HTTP status of 400
+or higher or a network error. `summary.total_requests` counts successes too.
+Use the inline `ref` values directly with `click` and other actions. The option
+also works with `url`. Omitting `compact` keeps the standard response below.
 
 **Output** (text content):
 
@@ -197,11 +216,14 @@ load time. Use when chaining navigations and you don't need the DOM yet.
 ### `click`
 
 Click an element by ref. Auto-waits for the element to be attached,
-visible, stable, and enabled. Returns a one-line ack plus a compact a11y-ref diff (`unchanged` when the tree did not change).
+visible, stable, and enabled. Stationary controls in the viewport can use
+the current frame as the first stability sample. The native pointer path
+still checks for clipping and overlapping elements. The response includes
+a one-line acknowledgement and a ref diff (`unchanged` for a quiet tree).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
-| `ref` | string | **required** | `@3` or `3` — ref from the last snapshot. |
+| `ref` | string | **required** | `@3` or `3` from the last snapshot. |
 
 ---
 

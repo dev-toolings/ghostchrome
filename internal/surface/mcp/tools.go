@@ -91,6 +91,7 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 	wait := mcpgo.ParseString(req, "wait", "domcontentloaded")
 	levelStr := mcpgo.ParseString(req, "level", "content")
 	selector := mcpgo.ParseString(req, "selector", "")
+	compact := mcpgo.ParseBoolean(req, "compact", false)
 
 	level := engine.ExtractLevel(levelStr)
 	if err := engine.ValidateExtractLevel(level); err != nil {
@@ -119,7 +120,7 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 			if pv.DOM != nil {
 				_ = s.ops.RememberExtraction(pv.DOM)
 			}
-			return previewResult(pv)
+			return previewResult(pv, compact)
 		}
 
 		// Without URL: the "extract" op does the extraction and the ref-table
@@ -147,24 +148,8 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 			extracted.Warnings = append(extracted.Warnings, fmt.Sprintf("this page opened a popup in tab %d (%s), use tabs switch to work in it", popup.Index, popup.URL))
 		}
 
-		// Build a PreviewResult equivalent from observer + extract so the
-		// output shape stays consistent with the URL-provided path.
-		errs := s.observerErrors()
-		net := s.observerNetwork()
-		pv := &engine.PreviewResult{
-			PageInfo: &engine.PageInfo{URL: info.URL, Title: info.Title, Status: 200},
-			Errors:   errs,
-			Network:  net,
-			DOM:      extracted,
-			Summary: engine.PreviewSummary{
-				TotalRequests:    len(net),
-				FailedRequests:   countFailed(net),
-				ErrorCount:       countByLevel(errs, "error"),
-				WarningCount:     countByLevel(errs, "warning"),
-				InteractiveCount: countInteractive(extracted),
-			},
-		}
-		return previewResult(pv)
+		pv := s.observer.ObservedPreview(&engine.PageInfo{URL: info.URL, Title: info.Title, Status: 200}, extracted)
+		return previewResult(pv, compact)
 	})
 }
 
@@ -877,7 +862,7 @@ func historyStep(page *rod.Page, action string) (*mcpgo.CallToolResult, error) {
 // previewResult shapes a PreviewResult into an MCP text content with a
 // one-line human header + structured JSON. Matches the existing CLI output
 // style so refs look identical whether the agent uses CLI or MCP.
-func previewResult(pv *engine.PreviewResult) (*mcpgo.CallToolResult, error) {
+func previewResult(pv *engine.PreviewResult, compact bool) (*mcpgo.CallToolResult, error) {
 	if pv == nil || pv.PageInfo == nil {
 		return mcpgo.NewToolResultError("preview: empty result"), nil
 	}
@@ -890,11 +875,30 @@ func previewResult(pv *engine.PreviewResult) (*mcpgo.CallToolResult, error) {
 	if pv.DOM != nil && len(pv.DOM.Warnings) > 0 {
 		header += " | warning: " + strings.Join(pv.DOM.Warnings, "; ")
 	}
-	data, err := json.Marshal(pv)
-	if err != nil {
-		return mcpgo.NewToolResultError(fmt.Sprintf("marshal: %v", err)), nil
+	if !compact {
+		return jsonResult(pv, header)
 	}
-	return mcpgo.NewToolResultText(header + "\n" + string(data)), nil
+	// Keep the full ref table in memory for actions and preserve the original
+	// network slice. Only the optional MCP wire representation is smaller.
+	type compactDOM struct {
+		Nodes    []engine.ExtractedNode `json:"nodes"`
+		Stats    engine.ExtractionStats `json:"stats"`
+		Warnings []string               `json:"warnings,omitempty"`
+	}
+	out := struct {
+		*engine.PreviewResult
+		DOM     *compactDOM           `json:"dom"`
+		Network []engine.NetworkEntry `json:"network"`
+	}{PreviewResult: pv, Network: make([]engine.NetworkEntry, 0, pv.Summary.FailedRequests)}
+	if pv.DOM != nil {
+		out.DOM = &compactDOM{Nodes: pv.DOM.Nodes, Stats: pv.DOM.Stats, Warnings: pv.DOM.Warnings}
+	}
+	for _, req := range pv.Network {
+		if req.Failed() {
+			out.Network = append(out.Network, req)
+		}
+	}
+	return jsonResult(out, header)
 }
 
 // jsonResult marshals payload as JSON and emits an MCP text result that
@@ -971,83 +975,6 @@ func normalizeRef(in string) string {
 		r = "@" + r
 	}
 	return r
-}
-
-// observerErrors returns errors accumulated by the long-lived observer.
-// Maps ObserverEvent → ErrorEntry so handleSnapshot can build a result
-// that matches engine.PreviewResult's shape exactly.
-func (s *Server) observerErrors() []engine.ErrorEntry {
-	if s.observer == nil {
-		return nil
-	}
-	events := s.observer.Drain(0)
-	out := make([]engine.ErrorEntry, 0, len(events))
-	for _, e := range events {
-		switch e.Kind {
-		case engine.KindError, engine.KindConsole:
-			if e.Level == "error" || e.Level == "warning" {
-				out = append(out, engine.ErrorEntry{
-					Type:    "console",
-					Level:   e.Level,
-					Message: e.Text,
-					Source:  e.Source,
-					TimeMs:  e.TS,
-				})
-			}
-		}
-	}
-	return out
-}
-
-// observerNetwork returns network entries from the long-lived observer.
-func (s *Server) observerNetwork() []engine.NetworkEntry {
-	if s.observer == nil {
-		return nil
-	}
-	events := s.observer.Drain(0)
-	out := make([]engine.NetworkEntry, 0)
-	for _, e := range events {
-		if e.Kind != engine.KindNet {
-			continue
-		}
-		out = append(out, engine.NetworkEntry{
-			Method:   e.Method,
-			URL:      e.URL,
-			Status:   e.Status,
-			Size:     int(e.Size),
-			TimeMs:   e.DurationMs,
-			MimeType: e.MimeType,
-			Error:    e.Failed,
-		})
-	}
-	return out
-}
-
-func countFailed(net []engine.NetworkEntry) int {
-	n := 0
-	for _, e := range net {
-		if e.Status >= 400 || e.Error != "" {
-			n++
-		}
-	}
-	return n
-}
-
-func countByLevel(errs []engine.ErrorEntry, level string) int {
-	n := 0
-	for _, e := range errs {
-		if e.Level == level {
-			n++
-		}
-	}
-	return n
-}
-
-func countInteractive(result *engine.ExtractionResult) int {
-	if result == nil {
-		return 0
-	}
-	return result.Stats.InteractiveCount
 }
 
 // tryNavigateRecovery — minimal version of the old retry hook. If the

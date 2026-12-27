@@ -558,6 +558,7 @@ func Catalog() []Op {
 				{Name: "wait", Type: ArgString, Required: false, Description: "Wait strategy: domcontentloaded | load | stable | idle | none"},
 				{Name: "level", Type: ArgString, Required: false, Description: "skeleton | content | full (default: content)"},
 				{Name: "selector", Type: ArgString, Required: false, Description: "Optional CSS selector scoping the DOM extraction to the first match's subtree (ignored when url is given)"},
+				{Name: "compact", Type: ArgBoolean, Description: "Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests."},
 			},
 			Surfaces: []string{"mcp"},
 			MCP: &SurfaceSpec{
@@ -567,6 +568,7 @@ func Catalog() []Op {
 					{Name: "wait", Type: ArgString, Description: "Wait strategy when navigating: domcontentloaded (default), load, stable, idle, none", Enum: []string{"domcontentloaded", "load", "stable", "idle", "none"}, Default: "domcontentloaded"},
 					{Name: "level", Type: ArgString, Description: "DOM extraction depth: skeleton (interactive only, smallest), content (default — adds text), full (everything named)", Enum: []string{"skeleton", "content", "full"}, Default: "content"},
 					{Name: "selector", Type: ArgString, Description: "Optional CSS selector scoping the DOM extraction to the subtree of its first match. The whole subtree is returned even when the element itself carries no role (a Next.js root, a Tailwind wrapper). A selector that matches nothing, or whose subtree holds no accessibility node, returns the full page plus a warning instead of failing. Only applies when url is omitted: with url, the snapshot always covers the whole page."},
+					{Name: "compact", Type: ArgBoolean, Description: "Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests.", Default: false},
 				},
 			},
 		},

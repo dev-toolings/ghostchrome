@@ -147,8 +147,8 @@ bun add -g github:dev-toolings/ghostchrome   # optional: a global `ghostchrome`
 The launcher downloads the release binary for your platform (Linux/macOS,
 amd64/arm64; Windows amd64), verifies it against the release `checksums.txt`
 and caches it under `~/.ghostchrome/releases/<version>/`; later starts skip
-the download. Pin a version with `github:dev-toolings/ghostchrome#v0.9.3` or
-`GHOSTCHROME_VERSION=v0.9.3`. For the container image, see
+the download. Pin a version with `github:dev-toolings/ghostchrome#v0.10.0` or
+`GHOSTCHROME_VERSION=v0.10.0`. For the container image, see
 [`docs/cdp.md`](docs/cdp.md).
 
 For exclusive CLI/MCP setup and global Claude/Codex/Grok skill installation,
@@ -381,7 +381,7 @@ Full parity matrix: [`docs/playwright-cli-parity.md`](docs/playwright-cli-parity
 
 Same engine, with one installed runtime surface at a time:
 
-1. **MCP stdio server** (`ghostchrome-mcp`): 16 tools, the drop-in replacement for `@playwright/mcp`.
+1. **MCP stdio server** (`ghostchrome-mcp`) exposes 20 browser tools.
 2. **Regular CLI**: allowlist `ghostchrome` for shell-tool agents.
 3. **Typed SDKs** (`sdk/python`, `sdk/typescript`): available with CLI mode and drive the persistent JSONL `agent` loop from code.
 
@@ -401,7 +401,12 @@ codex mcp list
 
 ### MCP tool surface (v2.0)
 
-Deliberately small: 16 tools, no fat. Each one is on the hot path of a browser-driving loop.
+The [MCP reference](docs/mcp.md#snapshot) covers all 20 tools. For a smaller
+response, pass `{"compact":true}` to `snapshot`. Read each `@N` ref directly in
+`dom.nodes`. The summary still counts every request, while `network` lists only
+failures. Omit `compact` for the full request list and separate `dom.refs` map.
+To inspect one part of the current page, add a CSS selector such as
+`{"selector":"main","compact":true}`.
 
 | Tool | Purpose |
 |---|---|
@@ -413,6 +418,10 @@ Deliberately small: 16 tools, no fat. Each one is on the hot path of a browser-d
 | `press` | Send key (Enter, Tab, Escape, ArrowDown, ...) |
 | `hover` | Hover an element by `@ref` (reveal dropdowns, tooltips) |
 | `drag` | Drag from one `@ref` to another |
+| `swipe` | Perform a touch gesture |
+| `emulate` | Set or reset device emulation |
+| `dialog` | Handle browser dialogs |
+| `network` | Inspect requests and duplicates during a page load |
 | `fill_form` | Bulk-fill form fields from `{ref: value}` JSON |
 | `upload` | Attach files to an `<input type=file>` by `@ref` |
 | `tabs` | List / switch / open / close browser tabs |
@@ -421,7 +430,7 @@ Deliberately small: 16 tools, no fat. Each one is on the hot path of a browser-d
 | `screenshot` | WebP/JPEG/PNG of viewport, full page, or element |
 | `back` / `forward` | Browser history |
 
-Niche workflows (cookies, storage, viewport, network sniff/replay, tracing) live in the CLI only. Reach them via `eval` or shell out when needed.
+The CLI also supports cookie management, storage, network replay, and tracing.
 
 ### MCP incident traces
 
@@ -552,7 +561,7 @@ Scraping & bulk
 
 Agents
   agent                         Drive the browser from JSONL ops on stdin
-  mcp                           Run as an MCP server (stdio, 16 tools)
+  mcp                           Run as an MCP server (stdio, 20 tools)
 ```
 
 Full details: [`docs/cli.md`](docs/cli.md).
@@ -591,7 +600,7 @@ project does not claim parity that is not implemented.
 
 ## Status & roadmap
 
-**Stable**: preview, navigate, extract, click/type/select/hover/press, errors, screenshot, eval, serve, `--connect=auto`, MCP server (16 tools), JSONL `agent` loop, typed Python & TypeScript SDKs.
+**Stable**: preview, navigate, extract, click/type/select/hover/press, errors, screenshot, eval, serve, `--connect=auto`, MCP server (20 tools), JSONL `agent` loop, typed Python & TypeScript SDKs.
 
 **Experimental**: stealth patches, AI extractors, opt-in content-boundary fencing. Tracked behind flags; APIs may change.
 

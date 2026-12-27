@@ -181,3 +181,42 @@ func TestProfileTenantsDropsDeadLeases(t *testing.T) {
 		t.Fatalf("a file that is not a lease was removed: %v", err)
 	}
 }
+
+func TestProfileStartupLock(t *testing.T) {
+	dir := t.TempDir()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 2)
+	go func() {
+		done <- WithProfileStartup(dir, func() error {
+			close(entered)
+			<-release
+			return os.ErrInvalid
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("first launch did not run: %v", err)
+	}
+	second := make(chan struct{})
+	go func() {
+		done <- WithProfileStartup(dir, func() error {
+			close(second)
+			return nil
+		})
+	}()
+	select {
+	case <-second:
+		t.Error("overlapping launches on a single profile")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	e1, e2 := <-done, <-done
+	if (e1 != os.ErrInvalid || e2 != nil) && (e2 != os.ErrInvalid || e1 != nil) {
+		t.Fatalf("expected one failed and one successful launch, got %v, %v", e1, e2)
+	}
+	if ProfileTenants(dir) != 0 {
+		t.Fatal("startup lock counted as a guest")
+	}
+}

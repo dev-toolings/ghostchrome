@@ -58,9 +58,9 @@ Wire-up (one-time):
   # Codex
   codex mcp add ghostchrome -- ghostchrome mcp
 
-The server speaks MCP 2025-11-25 and exposes 16 tools:
+The server speaks MCP 2025-11-25 and exposes 20 tools:
 
-  snapshot       page status + errors + network + DOM with refs (canonical first call)
+  snapshot       page status, errors, network and DOM with refs (compact=true for inline refs and failed requests only)
   navigate       go to URL without snapshot
   click          click @ref
   type           type text into @ref (with submit=true to press Enter)
@@ -68,6 +68,10 @@ The server speaks MCP 2025-11-25 and exposes 16 tools:
   press          send a key (Enter, Tab, Escape, ...)
   hover          hover an element by @ref
   drag           drag from one @ref to another
+  swipe          perform a touch gesture
+  emulate        set or reset device emulation
+  dialog         handle browser dialogs
+  network        inspect requests and duplicates during a page load
   fill_form      bulk-fill form fields from JSON {ref: value}
   upload         attach files to <input type=file> by @ref
   tabs           list / switch / close browser tabs
