@@ -82,6 +82,7 @@ QUICK REFERENCE
     login            Open Chrome non-headless to login a site (LinkedIn, ...)
     import-profile   Clone an existing Chrome profile (cookies via Keychain)
     extensions       Manage bundled Chrome extensions
+    ps / gc          Inspect or collect idle on-demand MCP sessions without waking Chrome
 
   NAVIGATE        Move around the page
     navigate         Go to a URL (with wait strategy)
@@ -228,6 +229,8 @@ var commandGroups = map[string]string{
 	"login":          "session",
 	"import-profile": "session",
 	"extensions":     "session",
+	"ps":             "session",
+	"gc":             "session",
 
 	// Navigate
 	"navigate":    "navigate",

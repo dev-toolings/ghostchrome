@@ -107,6 +107,12 @@ Passive navigation inspection regressions:
 The selector regression requires Chrome; the deadline regression uses a stalled
 CDP client without a browser or network requests.
 
+Check the on-demand transport with
+`go test -short -race ./internal/core/activation ./internal/setup ./cmd/ghostchrome-mcp ./internal/surface/mcp ./internal/surface/cli`.
+Follow the [native socket checks](../docs/mcp.md#native-socket-checks) on
+macOS and Linux. Use a disposable home and verify zero retained descendants
+after idle, active request protection and automatic reconnects.
+
 Check MCP retention and cleanup with
 `go test -short -race -count=1 -run '^Test(ClosedSessionReleasesRodState|DialogRegistryAcrossRequestClones)$' ./internal/core/engine`.
 With Chrome available, run

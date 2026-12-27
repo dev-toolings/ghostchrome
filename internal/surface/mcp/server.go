@@ -68,8 +68,9 @@ type Options struct {
 // Server holds the shared browser and exposes tool handlers backed by the
 // engine package. Methods are concurrency-safe via mu.
 type Server struct {
-	opts  Options
-	tests *scenario.Pool
+	opts        Options
+	tests       *scenario.Pool
+	sharedTests bool // the on-demand listener drains its own pool after all clients
 
 	mu      sync.Mutex
 	browser *engine.Browser
@@ -116,16 +117,24 @@ type Server struct {
 // New returns a Server that lazy-initializes the browser on the first tool
 // call. Build registers all tools on a fresh MCP server and returns it.
 func New(opts Options) *Server {
-	if opts.TimeoutSec <= 0 {
-		opts.TimeoutSec = 30
-	}
 	if opts.Policy != nil {
 		engine.ActivePolicy = opts.Policy
+	}
+	return newSession(opts, nil)
+}
+
+func newSession(opts Options, pool *scenario.Pool) *Server {
+	if opts.TimeoutSec <= 0 {
+		opts.TimeoutSec = 30
 	}
 	if opts.PageIdleTimeout == 0 {
 		opts.PageIdleTimeout = engine.PageIdleTimeout()
 	}
-	return &Server{opts: opts, tests: scenario.NewPool(4, opts.Proxy), done: make(chan struct{}), closeDone: make(chan struct{})}
+	shared := pool != nil
+	if !shared {
+		pool = scenario.NewPool(4, opts.Proxy)
+	}
+	return &Server{opts: opts, tests: pool, sharedTests: shared, done: make(chan struct{}), closeDone: make(chan struct{})}
 }
 
 var errServerClosed = errors.New("mcp server is closed")
@@ -346,7 +355,7 @@ func (s *Server) foreignChrome() bool {
 var ExtraToolRegistrars []func(srv *mcpsrv.MCPServer)
 
 // Build returns an MCP server with every ghostchrome tool registered.
-// Caller is expected to call mcpsrv.ServeStdio on it.
+// The caller binds either stdio or a session-scoped HTTP transport.
 func (s *Server) Build(name, version string) *mcpsrv.MCPServer {
 	srv := mcpsrv.NewMCPServer(name, version,
 		mcpsrv.WithToolCapabilities(true),
@@ -372,7 +381,7 @@ func (s *Server) Close() {
 	close(s.done)
 	s.closeLocked()
 	s.mu.Unlock()
-	if s.tests != nil {
+	if s.tests != nil && !s.sharedTests {
 		s.tests.Close()
 	}
 	s.prewarmWG.Wait()

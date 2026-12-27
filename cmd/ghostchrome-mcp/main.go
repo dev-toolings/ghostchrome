@@ -37,8 +37,20 @@ var version = "dev"
 const defaultMCPIdleTimeout = 5 * time.Minute
 
 func main() {
+	if hasArg("--help") || hasArg("-h") {
+		fmt.Println("Usage: ghostchrome-mcp [--stealth] | activate [--clients claude,codex,grok] | deactivate | ps | gc | --version")
+		fmt.Println("Without a command, serve MCP on stdio. Activation uses a user socket on macOS or Linux.")
+		return
+	}
 	if hasArg("--version") || hasArg("-v") {
 		fmt.Println(version)
+		return
+	}
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		if err := manage(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "ghostchrome-mcp:", err)
+			os.Exit(1)
+		}
 		return
 	}
 	opts, err := optionsFromEnv()

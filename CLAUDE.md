@@ -106,7 +106,7 @@ ghostchrome/
   `test` command handles suite input, selection, recording import and reports.
   MCP and JSONL bind `scenario` in their respective `scenario.go` handlers.
   Follow `docs/scenarios.md` for input, isolation and failure semantics.
-- Supporting core packages are `antibot`, `artifact`, `coretest`,
+- Supporting core packages are `activation`, `antibot`, `artifact`, `coretest`,
   `dashboard`, `feedback`, `inspect`, `interact`, `media`, `overlay`,
   `pagesetup`, `policy`, `provider`, `proxy`, `sites`, `storage`,
   and `vault`. Keep features with their owning package.
@@ -229,7 +229,7 @@ Rationale:
 - reduces fingerprint variance vs. fresh-profile spawns
 - matches Playwright CLI behavior (zero-config daemon)
 
-The standalone `ghostchrome-mcp` server has its own lifecycle: it holds one
+The standalone `ghostchrome-mcp` server in stdio mode holds one
 Chrome on the persistent `mcp` profile (`GHOSTCHROME_PROFILE`, or a throwaway
 one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists. Several
 servers serialize cold starts and share Chrome through the profile's
@@ -241,6 +241,16 @@ quit a dedicated Chrome (`internal/core/engine/profile_share.go` and
 network metadata. MCP `snapshot` supports optional `compact: true` for inline
 refs and failed requests only. Keep the default and JSONL responses intact.
 See `docs/mcp.md` for lifecycle and capture behavior.
+
+On macOS and Linux, `ghostchrome-mcp activate` enables an optional authenticated
+loopback Streamable HTTP endpoint. `internal/setup/activation*.go` installs
+the user socket and updates only selected managed registrations. The OS passes
+the listener to `internal/core/activation/`. The HTTP hub in
+`internal/surface/mcp/demand.go` owns the worker, one interactive server per
+session and a shared isolated scenario pool. Never attach a persistent profile
+or external Chrome in this mode. Keep `ps` and `gc` on the private Unix socket
+so neither command wakes the worker. Validate with `tools/benchmark/on_demand.py`
+and `tools/benchmark/on_demand_isolation.py` as described in `docs/mcp.md`.
 
 The `test` runner and isolated `scenario` calls deliberately use a dedicated
 lazy test browser. Never pass an interactive profile or attach URL to that

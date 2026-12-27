@@ -5,6 +5,20 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-27
+
+### Added
+- Run the standalone MCP server on demand with a user socket managed by
+  launchd or systemd. The same 21 tools work over authenticated loopback
+  Streamable HTTP. Existing stdio registrations remain available.
+- Share one worker across agents. Each interactive session gets its own
+  temporary Chrome profile and references. Independent scenarios use fresh
+  browser contexts in a shared pool with up to ten concurrent scenarios.
+- Inspect the worker with `ps` and reclaim idle sessions with `gc` in either
+  binary. These commands do not start a worker or browser.
+- Compare cold and warm calls, parallel clients, real idle deadlines,
+  cancellation and reconnects with the on-demand benchmark scripts.
+
 ## [0.11.0] - 2026-12-27
 
 ### Added

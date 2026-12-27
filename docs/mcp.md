@@ -1,7 +1,7 @@
 # MCP server reference
 
 ghostchrome ships an MCP (Model Context Protocol) server that exposes the
-browser as 21 stdio tools to LLM agents (Claude Code, Codex, Cursor, the
+browser as 21 tools to LLM agents (Claude Code, Codex, Cursor, the
 Anthropic Agent SDK, OpenAI Agents SDK, or any other MCP host). One
 long-lived Chrome page is shared by interactive calls. Isolated scenarios
 use a separate browser created on demand.
@@ -10,12 +10,116 @@ Available as a subcommand (`ghostchrome mcp`) or as a standalone binary
 (`ghostchrome-mcp`) configured via `GHOSTCHROME_*` environment variables.
 
 - Protocol: **MCP 2025-11-25**
-- Transport: **stdio** (JSON-RPC over stdin/stdout)
+- Transport: **stdio** by default or **Streamable HTTP** on a local user socket
 - Tool count: **21**
 
 ---
 
-## Wire-up
+## On-demand MCP
+
+The standalone binary supports macOS with a logged-in launchd GUI domain and
+Linux with an active user systemd instance. The OS keeps one IPv4 loopback
+socket open. No Ghostchrome worker, proxy or browser needs to run while idle.
+Windows and clients without authenticated Streamable HTTP can keep using stdio.
+
+Start from an MCP installation. Choose only clients registered by Ghostchrome
+setup. Omit `--clients` to provision the socket alone for a dedicated client.
+
+```bash
+ghostchrome-mcp activate --clients claude,codex
+ghostchrome-mcp ps
+ghostchrome-mcp gc
+```
+
+Use `--clients claude,codex,grok` when all three are installed. Activation
+accepts the managed stdio command with no arguments or a common `--stealth`.
+It preserves Codex tool approvals and refuses conflicting registrations.
+New connections use the endpoint. Existing stdio processes keep their pipes
+until the host releases them. Do not terminate an active client to switch it.
+
+The endpoint accepts authenticated requests at `http://127.0.0.1:<port>/mcp`.
+The host and any Origin header must match the endpoint. The worker accepts
+POST and DELETE. It supports the session-based MCP revisions from March,
+June and November 2025. It requires a separate initialization and
+`Mcp-Session-Id` per logical conversation. Clients that multiplex conversations
+on the same MCP session also share its page.
+
+The private directory `~/.ghostchrome/on-demand/` contains `connection.json`,
+the separate owner-only bearer token, and worker status while running. Keep
+these files private. Codex uses `http_headers_helper` and Claude Code uses
+`headersHelper` to obtain the Authorization header via a pipe. Grok reads
+`bearer_token_file`. The credential stays out of URLs, service definitions,
+client configurations and diagnostics. Do not forward the socket or expose
+it on other interfaces. Any process running as the same user can read the
+credential. This is a local user boundary.
+
+### Lifetime and ownership
+
+- One worker handles up to 128 simultaneous MCP sessions. Each interactive
+  session lazily starts a browser with a temporary profile, independent tabs,
+  observations and refs. Isolated `scenario` calls use fresh contexts in a
+  dedicated headless browser. Five concurrent calls can share it. A sixth
+  concurrent call can start a second test browser for up to five more calls.
+  Its idle contexts are disposed immediately and its browser becomes eligible
+  for collection after at most 30 seconds of inactivity.
+- A session with no dispatched tools expires after 30 seconds. Discovery
+  and pings do not extend the deadline. After tool use the default is five
+  minutes from completion. Calls in flight and visible nonblank pages prevent
+  automatic collection. Explicit DELETE cancels only that session's tools.
+- After the last lease ends the worker drains HTTP responses and releases
+  its browsers. A later call with a valid session handle starts fresh through
+  the OS socket. Cookies, tabs, pending work and refs cannot survive a cold
+  wake. Take another snapshot and verify state before acting. Never replay
+  a write just because the transport disconnected.
+- Set `GHOSTCHROME_HEADLESS=true` at activation for unattended work.
+  `GHOSTCHROME_IDLE_TIMEOUT` controls the post-tool lease (a Go duration or
+  seconds, `0` or `off` disables this expiry). Setup also records the policy
+  path, tool timeout and stealth setting when supplied. Attached browsers,
+  named profiles and shell proxies require stdio. Do not use the on-demand
+  endpoint for a login that must persist.
+
+### Diagnostics and removal
+
+`ghostchrome-mcp ps` returns JSON with PID, version, resident KiB, number
+of sessions, active requests, last tool completion (UTC) and a reason.
+`ghostchrome-mcp gc` also reports the number of sessions collected. It can
+release unused discovery sessions early. Used sessions must meet the same
+idle deadline and ownership checks as automatic cleanup. Both commands use
+a separate Unix socket, never start Chrome and never signal a PID. The CLI
+binary exposes the same diagnostics as `ghostchrome ps` and `ghostchrome gc`.
+They cover the local on-demand worker only.
+
+When `ps` reports `dormant`, run `ghostchrome-mcp deactivate` before switching
+installation modes, changing activation settings or uninstalling. This restores
+the managed stdio fields and removes the dedicated user socket. It refuses to
+unload a running worker. A `not-configured` result means there is no activation
+directory.
+
+### Native socket checks
+
+Use a local Chrome installation and a test binary on macOS or Linux. The
+scripts create disposable homes, a local fixture and unique socket names.
+They do not register with your interactive clients.
+
+```bash
+python3 -B tools/benchmark/on_demand.py --binary "$STDIO_BINARY"
+python3 -B tools/benchmark/on_demand.py --activated-binary "$MCP_BINARY"
+python3 -B tools/benchmark/on_demand.py --activated-binary "$MCP_BINARY" --defaults
+python3 -B tools/benchmark/on_demand_isolation.py --binary "$MCP_BINARY"
+```
+
+The first pair holds ten clients, samples discovery after 32 seconds, then
+times ten cold and warm scenario pairs. It accelerates the post-tool idle
+window to one second and allows six seconds for cleanup. Add
+`--parallel --idle 8s --pause 15` to both commands to measure a concurrent
+batch. An extra untimed navigation samples the live process tree by role.
+Summed RSS counts shared pages more than once. CPU samples cover the MCP
+processes between the first and second calls, excluding teardown.
+`--defaults` checks real idle deadlines, pings and cold wake. The isolation
+check exercises ten concurrent clients, bound refs, separate cookies and
+network records, cancellation, disconnect, errors and duplicate writes.
+
+## Stdio wire-up
 
 Install ghostchrome (one-time):
 

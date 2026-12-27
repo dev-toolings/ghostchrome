@@ -1,9 +1,9 @@
 # MCP reference
 
 Read this reference only after the installation manifest selects `mcp`. Use the
-registered Ghostchrome MCP connection; do not invoke the CLI or spawn a second
-MCP process from a shell. Setup renders the client configuration with the stable
-installed executable, normally `~/.ghostchrome/bin/ghostchrome-mcp`.
+registered Ghostchrome MCP connection. Do not invoke the CLI or spawn a second
+MCP process from a shell. The host can use stdio or the authenticated local
+on-demand endpoint. Both expose the same tools.
 
 ## Tool flow
 
@@ -105,7 +105,21 @@ operations on this MCP surface. Request an explicit CLI-mode setup switch when
 one of those capabilities is required; never call an unregistered checkout as a
 fallback.
 
-## Configuration shape
+## On-demand connections
+
+Use the existing host connection. Do not read the token or print headers.
+The OS starts one worker for authenticated local sessions. Keep a distinct
+MCP session for each workflow. Interactive state belongs to that session.
+Discovery expires after 30 seconds. After a tool finishes, idle sessions
+expire after five minutes by default. In-flight calls and visible pages
+prevent automatic collection. After a cold wake, navigate again if needed
+and take a new snapshot. Never reuse stale refs or replay an uncertain write.
+
+For diagnostics, the operator can use `ghostchrome-mcp ps` and
+`ghostchrome-mcp gc` without waking the browser. Do not terminate an active
+worker or edit client registrations as a recovery step.
+
+## Stdio configuration shape
 
 The setup command writes the equivalent of this configuration for MCP-capable
 clients. Replace the placeholder with the absolute path emitted by
@@ -124,7 +138,7 @@ Claude Code and other clients may store the same command in a JSON or their own
 configuration format. Let setup render those formats and preserve unmanaged
 fields. A mode switch removes only the Ghostchrome entry that setup owns.
 
-## Runtime controls
+## Stdio runtime controls
 
 Configure the standalone server through environment variables when setup or the
 client supports them:
@@ -163,7 +177,7 @@ can release the dedicated Chrome once no other user remains.
 
 ## Lifecycle and protocol hygiene
 
-Keep JSON-RPC protocol traffic on stdin/stdout. Treat stderr as diagnostics and
+For stdio, keep JSON-RPC traffic on stdin/stdout. Treat stderr as diagnostics and
 never parse it as tool output. Allow the client to close stdin when the flow is
 complete. On graceful shutdown, the server releases its tabs and disconnects
 its CDP client. If a server appears stuck, inspect `ghostchrome setup doctor

@@ -25,7 +25,7 @@ SDK contract are generated from it.
   |                                                                   |
   |  cli/          cobra commands, one file per command               |
   |    agent.go    JSONL stdio loop, the SDK transport                |
-  |  mcp/          JSON-RPC over stdio, 21 tools                      |
+  |  mcp/          stdio or local Streamable HTTP, 21 tools           |
   |  ai/           LLM tool_use loop, Anthropic + OpenAI providers    |
   +-------------+-----------------+---------------------+-------------+
                 |                 |                     |
@@ -175,7 +175,7 @@ Legend:
 | Path | Responsibility |
 |---|---|
 | `cmd/ghostchrome/main.go` | Stamps the version, wires the embedded skill, calls `cli.Execute()`. |
-| `cmd/ghostchrome-mcp/main.go` | Standalone MCP server, configured only through `GHOSTCHROME_*`. |
+| `cmd/ghostchrome-mcp/` | Standalone stdio server, on-demand worker and activation commands. |
 | `skillbundle.go` | Root package owning the `//go:embed` of the agent skill. |
 | `contracts/commands.json` | Generated op contract both SDKs are typed against. |
 
@@ -197,7 +197,8 @@ Legend:
 
 | Path | Responsibility |
 |---|---|
-| `internal/surface/cli/` | 91 source files: one cobra command per file, plus `root.go` (groups, help) and `agent.go` (the JSONL stdio loop the SDKs speak). |
+| `internal/surface/cli/` | Cobra commands, `root.go` (groups and help), `activation.go` (worker diagnostics) and `agent.go` (the JSONL stdio loop). |
+| `internal/surface/mcp/demand.go`, `demand_serve.go` | Authenticated local HTTP worker, independent session lifetimes, idle deadlines and graceful shutdown. |
 | `internal/surface/mcp/server.go` | MCP server lifecycle, prewarm, idle reap, `ExtraToolRegistrars` hook for recipes. |
 | `internal/surface/mcp/tools.go` | Hand-written tool bodies; `tools_gen.go` holds the generated registrations. |
 | `internal/surface/mcp/trace.go` | Tool-call tracing. |
@@ -206,6 +207,10 @@ Legend:
 | `internal/surface/ai/tools.go` | Tool bodies; `tools_gen.go` holds the generated specs. |
 
 ### internal/core
+
+`internal/core/activation/` validates the inherited TCP listener and manages
+the private Unix control socket. `internal/setup/activation.go` installs the
+user service and changes only the selected managed client transports.
 
 | Path | Responsibility |
 |---|---|
@@ -264,7 +269,8 @@ Legend:
 | Daemon (default) | any command, no flag | reused | Implicit "default" session, persistent across invocations |
 | Explicit attach | `--connect=auto`, `--connect=ws://...` | reused | Share one Chrome between agents |
 | Cold spawn | `GHOSTCHROME_NO_DAEMON=1` | spawned | Documented escape hatch only |
-| MCP server | `ghostchrome mcp`, `ghostchrome-mcp` | reused or spawned | 21 stdio tools for an LLM host |
+| MCP server | `ghostchrome mcp`, `ghostchrome-mcp` | reused or spawned | 21 tools over stdio |
+| On-demand MCP | `ghostchrome-mcp activate` | per-session interactive profiles, pooled scenarios | The same tools on a user socket, zero workers when dormant |
 | Verified suite | `ghostchrome test` | dedicated | Fresh Chromium contexts or explicit local WebDriver sessions |
 | JSONL agent | `ghostchrome agent` | reused or spawned | The SDK transport, 26 operations over stdio |
 | AI loop | `ghostchrome ai` | reused or spawned | Autonomous LLM-driven browsing, 14 tools |
@@ -277,7 +283,7 @@ and `ghostchrome --help` prints them in this order.
 
 | Group | Commands |
 |---|---|
-| Session | `serve` `login` `import-profile` `extensions` |
+| Session | `serve` `login` `import-profile` `extensions` `ps` `gc` |
 | Navigate | `navigate` `back` `forward` `scroll` `scroll-by` `scroll-to` `viewport` `emulate` `geolocation` `tabs` |
 | Observe | `extract` `preview` `eval` `errors` `capture` `screenshot` `pdf` `perf` `collect` `watch` `react` |
 | Interact | `click` `type` `press` `hover` `select` `fill-form` `upload` `dialog` `drag` `clipboard` `mouse` |
