@@ -154,21 +154,22 @@ def emit(**data):
 @contextlib.contextmanager
 def activated(binary, idle):
     """Provision a test-only OS socket and never address an installed endpoint."""
+    # Keep one executable path across runs. Only the home and socket are
+    # disposable, so launchd never sees a fresh copy of the binary per test.
+    binary = binary.resolve(strict=True)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError("the supplied MCP binary must be executable")
     root = Path(tempfile.mkdtemp(prefix="gc-wake-", dir="/tmp")).resolve()
     base = root / ".ghostchrome/on-demand"
-    installed = root / ".ghostchrome/bin/ghostchrome-mcp"
     env = {k: os.environ[k] for k in ("PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
     env.update(HOME=str(root), TMPDIR=str(root) + "/", GHOSTCHROME_HEADLESS="true")
     if idle:
         env["GHOSTCHROME_IDLE_TIMEOUT"] = idle
 
     def manage(command):
-        return subprocess.check_output([installed, command], cwd=root, env=env, timeout=60, text=True)
+        return subprocess.check_output([binary, command], cwd=root, env=env, timeout=60, text=True)
 
     try:
-        installed.parent.mkdir(parents=True, mode=0o700)
-        shutil.copyfile(binary.resolve(), installed)
-        installed.chmod(0o700)
         manage("activate")
         try:
             assert json.loads(manage("ps"))["reason"] == json.loads(manage("gc"))["reason"] == "dormant"

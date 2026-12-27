@@ -97,9 +97,12 @@ directory.
 
 ### Native socket checks
 
-Use a local Chrome installation and a test binary on macOS or Linux. The
-scripts create disposable homes, a local fixture and unique socket names.
-They do not register with your interactive clients.
+Use a local Chrome installation and one executable path accessible to the
+user service manager. On macOS, use a stable path outside protected folders
+such as Documents. The installed `~/.ghostchrome/bin/ghostchrome-mcp` works
+with a release that supports activation. The scripts run that file in place
+and create disposable homes, a local fixture and unique socket names.
+They never change client registrations or contact the installed endpoint.
 
 ```bash
 python3 -B tools/benchmark/on_demand.py --binary "$STDIO_BINARY"

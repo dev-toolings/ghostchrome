@@ -81,6 +81,8 @@ jobs:
         with:
           chrome-version: stable
       - run: go test -count=1 -race ./...
+      - name: Check that native benchmarks reuse the executable and isolate user state
+        run: python3 -B -m unittest discover -s tools/benchmark -p test_on_demand.py
       - name: Verify isolated scenarios, server orders and injected faults
         run: |
           go build -o "$RUNNER_TEMP/ghostchrome" ./cmd/ghostchrome
