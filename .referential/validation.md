@@ -109,8 +109,10 @@ CDP client without a browser or network requests.
 
 Check the on-demand transport with
 `go test -short -race ./internal/core/activation ./internal/setup ./cmd/ghostchrome-mcp ./internal/surface/mcp ./internal/surface/cli`.
+Run `python3 -B -m unittest discover -s tools/benchmark -p test_on_demand.py`
+to check that the executable path stays fixed across disposable homes.
 Follow the [native socket checks](../docs/mcp.md#native-socket-checks) on
-macOS and Linux. Use a disposable home and verify zero retained descendants
+macOS and Linux. Verify zero retained descendants
 after idle, active request protection and automatic reconnects.
 
 Check MCP retention and cleanup with

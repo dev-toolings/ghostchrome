@@ -251,6 +251,8 @@ session and a shared isolated scenario pool. Never attach a persistent profile
 or external Chrome in this mode. Keep `ps` and `gc` on the private Unix socket
 so neither command wakes the worker. Validate with `tools/benchmark/on_demand.py`
 and `tools/benchmark/on_demand_isolation.py` as described in `docs/mcp.md`.
+Reuse one executable path for socket tests. The Linux integration job checks
+this invariant and the separation of test homes in `tools/benchmark/test_on_demand.py`.
 
 The `test` runner and isolated `scenario` calls deliberately use a dedicated
 lazy test browser. Never pass an interactive profile or attach URL to that
