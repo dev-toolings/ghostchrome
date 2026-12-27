@@ -21,6 +21,10 @@ from .types import (
     NavigateResult,
     Observation,
     Response,
+    ScenarioError,
+    ScenarioOutcome,
+    ScenarioReport,
+    ScenarioStep,
     ScreenshotResult,
     ScrollResult,
     UrlResult,
@@ -85,7 +89,8 @@ class Ghostchrome:
         command:      Binary path (used only when transport is None).
         args:         Args after command (default ``["agent"]``).
         extra_flags:  Extra CLI flags (e.g. ``["--connect=auto", "--stealth"]``).
-        timeout:      Per-op read timeout in seconds (default 30).
+        timeout:      Per-op read timeout in seconds. By default, allow 30
+                      seconds or a longer scenario deadline plus cleanup.
     """
 
     def __init__(
@@ -95,7 +100,7 @@ class Ghostchrome:
         command: str = "ghostchrome",
         args: list[str] | None = None,
         extra_flags: list[str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = None,
     ) -> None:
         if transport is not None:
             self._transport = transport
@@ -206,12 +211,14 @@ class Ghostchrome:
         *,
         level: Optional[str] = None,
         selector: Optional[str] = None,
+        bound_refs: bool = False,
     ) -> tuple[ExtractResult, Optional[Observation]]:
         """Return a compact accessibility tree of the current page with @refs.
 
         Args:
             level:    ``skeleton | content | full`` (default: ``content``).
             selector: Optional CSS selector to scope extraction.
+            bound_refs: Bind refs to this extraction and original DOM nodes.
 
         Returns:
             ``(ExtractResult, observation)``
@@ -225,6 +232,8 @@ class Ghostchrome:
             a["level"] = level
         if selector is not None:
             a["selector"] = selector
+        if bound_refs:
+            a["bound_refs"] = True
         resp = self._call("extract", a)
         d = _result_dict(resp)
         raw_stats = d.get("stats") or {}
@@ -462,6 +471,30 @@ class Ghostchrome:
             base64=d.get("base64"),
         )
         return result, resp.observation
+
+    def scenario(
+        self, steps: list[ScenarioStep], *, current: bool = False,
+        timeout_ms: Optional[int] = None,
+    ) -> tuple[ScenarioReport, Optional[Observation]]:
+        """Run once in a fresh context. Failed assertions raise ScenarioError."""
+        args: dict[str, Any] = {"steps": steps}
+        if current:
+            args["current"] = True
+        if timeout_ms is not None:
+            args["timeout_ms"] = timeout_ms
+        raw = self._transport.send("scenario", args)
+        if not raw.get("ok") and raw.get("error_code") != "scenario_failed":
+            _check(raw, "scenario")
+        data = raw["result"]
+        report = ScenarioReport(
+            passed=data["passed"], duration_ms=data["duration_ms"],
+            steps=[ScenarioOutcome(**step) for step in data["steps"]],
+            code=data.get("code"), hint=data.get("hint"), evidence=data.get("evidence", []),
+            dom=data.get("dom", []), cleanup_failed=data.get("cleanup_failed", False),
+        )
+        if not report.passed or not raw.get("ok"):
+            raise ScenarioError(report)
+        return report, _parse_observation(raw.get("observation"))
 
     def wait(
         self,

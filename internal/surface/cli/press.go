@@ -38,7 +38,9 @@ Examples:
 		if flagPressOn != "" {
 			waitState, waitTimeout := resolveWaitFlags(cmd, pressWaitFor, pressWaitTimeoutMs)
 			if waitTimeout > 0 {
-				if _, err := engine.WaitForRef(page, flagPressOn, snapshot, waitState, waitTimeout); err != nil {
+				el, err := engine.WaitForRef(page, flagPressOn, snapshot, waitState, waitTimeout)
+				engine.ReleaseElement(el)
+				if err != nil {
 					exitIfStaleRef(err, "press")
 					exitErr("press", err)
 				}

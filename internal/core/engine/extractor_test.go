@@ -456,13 +456,13 @@ func TestScopeRootsForBackendsCollapsesNestedDescendants(t *testing.T) {
 	mid := proto.AccessibilityAXNodeID("mid")
 	leaf := proto.AccessibilityAXNodeID("leaf")
 	outside := proto.AccessibilityAXNodeID("outside")
-	axNodes := []*proto.AccessibilityAXNode{
+	axNodes := []*extractAXNode{
 		{NodeID: root, ChildIDs: []proto.AccessibilityAXNodeID{mid}, BackendDOMNodeID: 1},
 		{NodeID: mid, ParentID: root, ChildIDs: []proto.AccessibilityAXNodeID{leaf}, BackendDOMNodeID: 2},
 		{NodeID: leaf, ParentID: mid, BackendDOMNodeID: 3},
 		{NodeID: outside, BackendDOMNodeID: 4},
 	}
-	nodeMap := map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode{}
+	nodeMap := map[proto.AccessibilityAXNodeID]*extractAXNode{}
 	for _, n := range axNodes {
 		nodeMap[n.NodeID] = n
 	}
@@ -480,12 +480,12 @@ func TestScopeRootsForBackendsSkipsRolelessWrapper(t *testing.T) {
 	first := proto.AccessibilityAXNodeID("first")
 	second := proto.AccessibilityAXNodeID("second")
 	body := proto.AccessibilityAXNodeID("body")
-	axNodes := []*proto.AccessibilityAXNode{
+	axNodes := []*extractAXNode{
 		{NodeID: body, ChildIDs: []proto.AccessibilityAXNodeID{first, second}, BackendDOMNodeID: 1},
 		{NodeID: first, ParentID: body, BackendDOMNodeID: 3},
 		{NodeID: second, ParentID: body, BackendDOMNodeID: 4},
 	}
-	nodeMap := map[proto.AccessibilityAXNodeID]*proto.AccessibilityAXNode{}
+	nodeMap := map[proto.AccessibilityAXNodeID]*extractAXNode{}
 	for _, n := range axNodes {
 		nodeMap[n.NodeID] = n
 	}

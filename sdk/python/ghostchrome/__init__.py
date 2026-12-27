@@ -41,6 +41,11 @@ from .types import (
     Observation,
     Request,
     Response,
+    ScenarioCheck,
+    ScenarioError,
+    ScenarioOutcome,
+    ScenarioReport,
+    ScenarioStep,
     ScreenshotResult,
     ScrollResult,
     UrlResult,
@@ -59,6 +64,11 @@ __all__ = [
     # Types
     "Request",
     "Response",
+    "ScenarioCheck",
+    "ScenarioError",
+    "ScenarioOutcome",
+    "ScenarioReport",
+    "ScenarioStep",
     "Observation",
     "ConsoleError",
     "NetworkError",
@@ -83,4 +93,4 @@ __all__ = [
     "parse_response",
 ]
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"

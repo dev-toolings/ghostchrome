@@ -21,6 +21,7 @@ import (
 	"github.com/dev-toolings/ghostchrome/internal/core/engine"
 	"github.com/dev-toolings/ghostchrome/internal/core/pagesetup"
 	"github.com/dev-toolings/ghostchrome/internal/core/policy"
+	"github.com/dev-toolings/ghostchrome/internal/core/scenario"
 	"github.com/dev-toolings/ghostchrome/internal/runtime"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
@@ -67,7 +68,8 @@ type Options struct {
 // Server holds the shared browser and exposes tool handlers backed by the
 // engine package. Methods are concurrency-safe via mu.
 type Server struct {
-	opts Options
+	opts  Options
+	tests *scenario.Pool
 
 	mu      sync.Mutex
 	browser *engine.Browser
@@ -123,7 +125,7 @@ func New(opts Options) *Server {
 	if opts.PageIdleTimeout == 0 {
 		opts.PageIdleTimeout = engine.PageIdleTimeout()
 	}
-	return &Server{opts: opts, done: make(chan struct{}), closeDone: make(chan struct{})}
+	return &Server{opts: opts, tests: scenario.NewPool(4, opts.Proxy), done: make(chan struct{}), closeDone: make(chan struct{})}
 }
 
 var errServerClosed = errors.New("mcp server is closed")
@@ -252,6 +254,9 @@ func (s *Server) StartIdleReaper() {
 // waiting on the (>=5s) poll interval. No-op when idle reaping is disabled, no
 // browser is held, or activity is recent.
 func (s *Server) reapIfIdle() {
+	if s.tests != nil && s.opts.IdleTimeout > 0 {
+		s.tests.Reap(s.opts.IdleTimeout)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.browser == nil || s.lastActivity.IsZero() {
@@ -367,6 +372,9 @@ func (s *Server) Close() {
 	close(s.done)
 	s.closeLocked()
 	s.mu.Unlock()
+	if s.tests != nil {
+		s.tests.Close()
+	}
 	s.prewarmWG.Wait()
 	close(s.closeDone)
 }
@@ -407,6 +415,10 @@ const alivenessProbeTimeout = 2 * time.Second
 // browser is launched instead of failing every call forever. Caller MUST
 // hold s.mu (or be inside a tool handler that does so via withPage).
 func (s *Server) ensurePageLocked() (*engine.Browser, *rod.Page, error) {
+	return s.ensurePageWithInfoLocked(nil)
+}
+
+func (s *Server) ensurePageWithInfoLocked(probe *proto.TargetTargetInfo) (*engine.Browser, *rod.Page, error) {
 	if s.closed {
 		return nil, nil, errServerClosed
 	}
@@ -421,8 +433,11 @@ func (s *Server) ensurePageLocked() (*engine.Browser, *rod.Page, error) {
 	if s.page != nil && s.browser != nil {
 		// Target metadata proves both the browser and the tab are reachable.
 		// Probe the browser separately only to decide how to recover a failure.
-		_, targetErr := engine.InspectionInfo(s.page)
+		info, targetErr := engine.InspectionInfo(s.page)
 		if targetErr == nil {
+			if probe != nil {
+				*probe = *info
+			}
 			s.browser.PruneClosedTabs()
 			return s.browser, s.page, nil
 		}
@@ -704,6 +719,12 @@ const defaultCallBudget = 2 * time.Minute
 // withPageBudget is withPage with an explicit per-call deadline, for tools
 // whose caller-supplied timeout may exceed defaultCallBudget.
 func (s *Server) withPageBudget(ctx context.Context, budget time.Duration, fn func(page *rod.Page) (*mcpgo.CallToolResult, error)) (*mcpgo.CallToolResult, error) {
+	return s.withPageInfo(ctx, budget, nil, fn)
+}
+
+// withPageInfo lets a read-only snapshot reuse this call's liveness probe.
+// Cold launches and recovery leave the target ID empty for a fresh read.
+func (s *Server) withPageInfo(ctx context.Context, budget time.Duration, probe *proto.TargetTargetInfo, fn func(page *rod.Page) (*mcpgo.CallToolResult, error)) (*mcpgo.CallToolResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -715,7 +736,7 @@ func (s *Server) withPageBudget(ctx context.Context, budget time.Duration, fn fu
 	if err := ctx.Err(); err != nil {
 		return errResult(err)
 	}
-	_, page, err := s.ensurePageLocked()
+	_, page, err := s.ensurePageWithInfoLocked(probe)
 	if err != nil {
 		return mcpgo.NewToolResultError(err.Error()), nil
 	}

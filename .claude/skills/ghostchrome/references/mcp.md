@@ -17,13 +17,26 @@ refs and failures, pass `{"compact":true}` to `snapshot`. Read refs inline in
 `dom.nodes`. Use the default response for the full network list or `dom.refs`.
 On the current page, add `selector` to limit extraction to one subtree.
 
-The 20-tool surface is:
+The server exposes 21 tools.
 
 ```text
 snapshot, navigate, click, type, select, press, hover, drag, swipe, emulate,
 fill_form, upload, tabs, dialog, wait_for, eval, screenshot, back, forward,
-network
+network, scenario
 ```
+
+Use `scenario` for a known sequence. Default isolation creates a fresh
+context for each call. Begin with `navigate` and end with `expect` on an
+action or a separate check. Use `current:true` only for the already open
+page. A request can contain up to 64 steps. Never replay a write whose
+state is `unknown`. The following example only reads the current page.
+
+```json
+{"current":true,"steps":[{"op":"expect","expect":{"kind":"visible","target":"testid=save"}}]}
+```
+
+For exploration, `snapshot` accepts `bound_refs:true`. Return the entire
+ref verbatim and take a fresh snapshot after a replacement or navigation.
 
 Use `network` to audit a page load: it reloads (or navigates) with listeners
 already attached and returns every request with the application call stack

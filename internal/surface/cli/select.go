@@ -44,7 +44,9 @@ Examples:
 
 		waitState, waitTimeout := resolveWaitFlags(cmd, selectWaitFor, selectWaitTimeoutMs)
 		if waitTimeout > 0 {
-			if _, err := engine.WaitForRef(page, ref, snapshot, waitState, waitTimeout); err != nil {
+			el, err := engine.WaitForRef(page, ref, snapshot, waitState, waitTimeout)
+			engine.ReleaseElement(el)
+			if err != nil {
 				exitIfStaleRef(err, "select")
 				exitErr("select", err)
 			}

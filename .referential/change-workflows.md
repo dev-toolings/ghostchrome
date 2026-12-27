@@ -8,14 +8,17 @@ Start from the narrowest source of truth:
    `internal/surface/cli/root.go`,
    `docs/cli.md`, and any engine helper it calls.
 2. Browser behavior: inspect the relevant `internal/core/engine/` file and its tests.
-3. JSONL/MCP/AI op exposure: `internal/ops/ops.go` declares it and generates
-   the registrations; the handler bodies live in `internal/runtime/ops.go` and
-   `internal/surface/mcp/tools.go`.
+3. JSONL/MCP/AI op exposure comes from `internal/ops/ops.go`. The generated
+   registrations bind handlers in `internal/runtime/` and `internal/surface/mcp/`.
 4. SDK behavior: inspect `contracts/commands.json` plus SDK tests and client
    wrappers.
 
-Keep `internal/surface/cli/` as thin glue. Shared behavior belongs in
-`internal/core/engine/`.
+Keep `internal/surface/cli/` as thin glue. Shared browser behavior belongs
+in `internal/core/engine/`. Keep verified actions, driver semantics, suite
+execution and evidence filtering in `internal/core/scenario/`. When adding
+a check, exercise a successful case and an injected fault on each supported
+driver. Keep the Go, MCP, JSONL and SDK contracts aligned with [the scenario
+guide](../docs/scenarios.md).
 
 ## Changing A CLI Command
 

@@ -56,6 +56,7 @@ func DropTarget(page *rod.Page, target string, paths []string, data []DropData, 
 	if err != nil {
 		return err
 	}
+	defer ReleaseElement(el)
 	var totalBytes int64
 	for _, path := range paths {
 		info, err := os.Stat(path)

@@ -7,7 +7,7 @@ All op args and response shapes are represented as dataclasses.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Literal, Optional, TypedDict
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +329,62 @@ class GhostchromeError(RuntimeError):
         super().__init__(f"{op}: {message}")
         self.op = op
         self.message = message
+
+
+class _ScenarioCondition(TypedDict):
+    kind: Literal["text", "exact_text", "title", "url", "value", "count", "visible",
+                  "hidden", "enabled", "checked", "response", "requests", "no_console_errors"]
+
+
+class ScenarioCheck(_ScenarioCondition, total=False):
+    target: str
+    value: str
+    method: str
+    path: str
+    status: int
+
+
+class _ScenarioOp(TypedDict):
+    op: Literal["navigate", "click", "fill", "select", "hover", "press", "expect",
+                "frame", "top", "popup", "opener", "upload"]
+
+
+class ScenarioStep(_ScenarioOp, total=False):
+    url: str
+    target: str
+    value: str
+    timeout_ms: int
+    expect: ScenarioCheck
+
+
+@dataclass
+class ScenarioOutcome:
+    op: str
+    state: Literal["sent", "not_sent", "verified", "unknown", "failed"]
+    duration_ms: int
+    check: Optional[str] = None
+    expected: Optional[str] = None
+    observed: Optional[str] = None
+
+
+@dataclass
+class ScenarioReport:
+    passed: bool
+    duration_ms: int
+    steps: list[ScenarioOutcome]
+    code: Optional[str] = None
+    hint: Optional[str] = None
+    evidence: list[dict[str, Any]] = field(default_factory=list)
+    dom: list[dict[str, Any]] = field(default_factory=list)
+    cleanup_failed: bool = False
+
+
+class ScenarioError(GhostchromeError):
+    """A failed scenario with structured, redacted diagnostic evidence."""
+
+    def __init__(self, report: ScenarioReport) -> None:
+        super().__init__("scenario", report.code or "verification failed")
+        self.report = report
 
 
 @dataclass

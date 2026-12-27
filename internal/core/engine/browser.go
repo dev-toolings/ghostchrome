@@ -710,7 +710,7 @@ func connectRodBrowser(connectURL string, timeout time.Duration, cdpTimeoutMS in
 	if err := ws.Connect(ctx, connectURL, cdpHeader(headers)); err != nil {
 		return nil, nil, err
 	}
-	b, cancel := rod.New().Client(cdp.New().Start(ws)).WithCancel()
+	b, cancel := rod.New().Client(objectGroupClient{cdp.New().Start(ws)}).WithCancel()
 	disconnect := func() {
 		cancel()
 		_ = ws.Close()
@@ -1053,11 +1053,27 @@ func (b *Browser) SaveSnapshot(page *rod.Page, result *ExtractionResult) error {
 	if !b.connected || b.state == nil || page == nil || result == nil {
 		return nil
 	}
-	snapshot, err := snapshotFromResult(page, stripSSRForCache(result))
+	_, err := b.RecordExtraction(page, result, nil, true)
+	return err
+}
+
+// RecordExtraction builds one ref table for memory and storage. An immediate,
+// read-only extract can use the target probe from the same call. Scoped trees
+// supply refs but must never become a full-page cache hit.
+func (b *Browser) RecordExtraction(page *rod.Page, result *ExtractionResult, info *proto.TargetTargetInfo, fullPage bool) (*PageSnapshot, error) {
+	snapshot, err := snapshotFromInfo(page, result, info)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return b.saveSnapshot(page, snapshot)
+	if b == nil || !b.connected || b.state == nil {
+		return snapshot, nil
+	}
+	stored := *snapshot
+	stored.CachedExtraction = nil
+	if fullPage {
+		stored.CachedExtraction = stripSSRForCache(result)
+	}
+	return snapshot, b.saveSnapshot(page, &stored)
 }
 
 // saveSnapshot stores an already built snapshot with SSR payloads excluded.
@@ -1112,6 +1128,19 @@ func (b *Browser) InvalidateCachedExtract(page *rod.Page) error {
 	}
 	snap.CachedExtraction = nil
 	b.state.Snapshots[string(page.TargetID)] = *snap
+	return saveSessionState(b.statePath, b.state)
+}
+
+// InvalidateRefs discards stale action targets without changing tab ownership
+// or the current selection. DeleteSnapshot is reserved for closed tabs.
+func (b *Browser) InvalidateRefs(page *rod.Page) error {
+	if !b.connected || b.state == nil || page == nil {
+		return nil
+	}
+	if _, ok := b.state.Snapshots[string(page.TargetID)]; !ok {
+		return nil
+	}
+	delete(b.state.Snapshots, string(page.TargetID))
 	return saveSessionState(b.statePath, b.state)
 }
 

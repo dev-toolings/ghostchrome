@@ -20,15 +20,21 @@ import (
 // arguments, page contents, or response bodies.
 type measuredCDP struct {
 	*cdp.Client
+	axEnables                       atomic.Int32
 	full, scoped, fullDOM, releases atomic.Int32
 	rejectQuery, loseMouseUp        atomic.Bool
 	cancelOnArm                     atomic.Pointer[func()]
 	resolved                        atomic.Int32
 	liveNodes                       sync.Map
+	measureLookup                   atomic.Bool
+	lookupCalls                     atomic.Int32
+	lookupObjects                   sync.Map
 }
 
 func (c *measuredCDP) Call(ctx context.Context, session, method string, params any) ([]byte, error) {
 	switch r := params.(type) {
+	case proto.AccessibilityEnable:
+		c.axEnables.Add(1)
 	case proto.DOMResolveNode:
 		data, err := c.Client.Call(ctx, session, method, params)
 		if err == nil {
@@ -37,16 +43,42 @@ func (c *measuredCDP) Call(ctx context.Context, session, method string, params a
 				return nil, err
 			}
 			c.resolved.Add(1)
-			c.liveNodes.Store(result.Object.ObjectID, true)
+			c.liveNodes.Store(result.Object.ObjectID, r.ObjectGroup)
+		}
+		return data, err
+	case proto.RuntimeReleaseObjectGroup:
+		data, err := c.Client.Call(ctx, session, method, params)
+		if err == nil && r.ObjectGroup != "" {
+			c.liveNodes.Range(func(id, group any) bool {
+				if group == r.ObjectGroup {
+					c.liveNodes.Delete(id)
+				}
+				return true
+			})
 		}
 		return data, err
 	case proto.RuntimeReleaseObject:
 		data, err := c.Client.Call(ctx, session, method, params)
 		if err == nil {
 			c.liveNodes.Delete(r.ObjectID)
+			c.lookupObjects.Delete(r.ObjectID)
 		}
 		return data, err
 	case proto.RuntimeCallFunctionOn:
+		if c.measureLookup.Load() {
+			c.lookupCalls.Add(1)
+			body, err := c.Client.Call(ctx, session, method, params)
+			if err == nil {
+				var response proto.RuntimeCallFunctionOnResult
+				if err := json.Unmarshal(body, &response); err != nil {
+					return nil, err
+				}
+				if o := response.Result; o != nil && o.ObjectID != "" {
+					c.lookupObjects.Store(o.ObjectID, true)
+				}
+			}
+			return body, err
+		}
 		if strings.Contains(r.FunctionDeclaration, actionWatchJS) {
 			if cancel := c.cancelOnArm.Swap(nil); cancel != nil {
 				result, err := c.Client.Call(ctx, session, method, params)
@@ -92,7 +124,7 @@ func measuredPage(t *testing.T) (*rod.Page, *measuredCDP) {
 	}
 	t.Cleanup(func() { _ = socket.Close() })
 	client := &measuredCDP{Client: cdp.New().Start(socket)}
-	b, cancel := rod.New().NoDefaultDevice().Client(client).WithCancel()
+	b, cancel := rod.New().NoDefaultDevice().Client(objectGroupClient{client}).WithCancel()
 	t.Cleanup(cancel)
 	if err := b.Connect(); err != nil {
 		t.Fatal(err)
@@ -107,6 +139,240 @@ func measuredPage(t *testing.T) (*rod.Page, *measuredCDP) {
 		t.Fatal(err)
 	}
 	return page, client
+}
+
+func TestAXProjectionBudget(t *testing.T) {
+	page, _ := measuredPage(t)
+	page.MustSetDocumentContent(`<!doctype html><title>Fixture</title>
+		<h1>Heading</h1><label for="entry">Label</label><input id="entry" value="Value">
+		<a href="/visit">Link</a><button disabled>Disabled</button><input type="checkbox" checked>` +
+		strings.Repeat("<button>Action</button>", 100))
+	page.EnableDomain(proto.AccessibilityEnable{})
+	req := proto.AccessibilityGetFullAXTree{}
+	raw, err := page.Call(t.Context(), string(page.SessionID), req.ProtoReq(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var full proto.AccessibilityGetFullAXTreeResult
+	var projected extractAXTree
+	if err := json.Unmarshal(raw, &full); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &projected); err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Nodes) < 100 || len(full.Nodes) != len(projected.Nodes) {
+		t.Fatal("incomplete AX tree")
+	}
+	for i, n := range projected.Nodes {
+		src := full.Nodes[i]
+		if src.NodeID != n.NodeID || src.ParentID != n.ParentID || src.Ignored != n.Ignored ||
+			src.BackendDOMNodeID != n.BackendDOMNodeID || !reflect.DeepEqual(src.ChildIDs, n.ChildIDs) ||
+			axValueStr(src.Name) != axText(n.Name.Value) || axValueStr(src.Role) != axText(n.Role.Value) ||
+			axValueStr(src.Value) != axText(n.Value.Value) || len(src.Properties) != len(n.Properties) {
+			t.Fatalf("extraction fields differ at node %d", i)
+		}
+		for j, prop := range n.Properties {
+			want := src.Properties[j]
+			if prop.Name != want.Name || (prop.Value == nil) != (want.Value == nil) ||
+				(prop.Value != nil && axText(prop.Value.Value) != axValueStr(want.Value)) {
+				t.Fatalf("extraction fields differ at node %d, property %d", i, j)
+			}
+		}
+	}
+	measure := func(newResult func() any) float64 {
+		return testing.AllocsPerRun(10, func() {
+			if err := json.Unmarshal(raw, newResult()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	all := measure(func() any { return &proto.AccessibilityGetFullAXTreeResult{} })
+	used := measure(func() any { return &extractAXTree{} })
+	t.Logf("%d AX nodes, full allocations %.0f, extraction allocations %.0f", len(full.Nodes), all, used)
+	if used > all*0.7 {
+		t.Error("extraction should save at least 30% of full AX decoding allocations")
+	}
+}
+
+func TestScopedSelectorBudget(t *testing.T) {
+	page, c := measuredPage(t)
+	page.MustSetDocumentContent(`<!doctype html><section id="zone"><button>First</button></section>`)
+	first, err := resolveScope(page, "#zone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.measureLookup.Store(true)
+	const n = 20
+	for range n {
+		found, err := resolveScope(page, `[id="zone"]`)
+		if err != nil || found.BackendNodeID != first.BackendNodeID || len(found.Children) != 1 {
+			t.Fatalf("scope changed during a repeated lookup: %v", err)
+		}
+	}
+	c.checkLookups(t, page, n)
+	page.MustEval(`() => { setTimeout(() => document.querySelector("section").id = "late", 30) }`)
+	late, err := resolveScope(page, "#late")
+	if err != nil || late.BackendNodeID != first.BackendNodeID {
+		t.Fatalf("missed delayed selector: %v", err)
+	}
+}
+
+func (c *measuredCDP) liveLookups(page *rod.Page) int {
+	c.measureLookup.Store(false)
+	live := 0
+	c.lookupObjects.Range(func(id, _ any) bool {
+		probe := proto.RuntimeCallFunctionOn{
+			ObjectID: id.(proto.RuntimeRemoteObjectID), FunctionDeclaration: "() => true", ReturnByValue: true,
+		}
+		if reply, err := probe.Call(page); err == nil && reply.ExceptionDetails == nil && reply.Result.Value.Bool() {
+			live++
+		}
+		return true
+	})
+	return live
+}
+
+func (c *measuredCDP) checkLookups(t *testing.T, page *rod.Page, n int32) {
+	t.Helper()
+	live := c.liveLookups(page)
+	t.Logf("%d lookups issued %d JS calls and left %d live remote objects", n, c.lookupCalls.Load(), live)
+	if c.lookupCalls.Load() > n || live != 0 {
+		t.Errorf("want at most %d calls and no objects", n)
+	}
+}
+
+func TestLocatorObjectBudget(t *testing.T) {
+	page, c := measuredPage(t)
+	page.MustSetDocumentContent(`<!doctype html><button id="ok">Accept</button><button>Other</button><button hidden>Accept</button>`)
+	for _, target := range []string{"#ok", "button", `getByText("Accept")`, `getByRole("button", { name: "Accept" })`} {
+		c.lookupObjects.Clear()
+		c.measureLookup.Store(true)
+		for range 3 {
+			el, err := ResolveTarget(page, target, nil)
+			if (err != nil) != (target == "button") {
+				t.Fatalf("unexpected resolution of %q: %v", target, err)
+			}
+			if el != nil {
+				if v, err := el.Eval(`() => this.id`); err != nil || v.Value.Str() != "ok" {
+					t.Fatalf("released the selected element while discarding hidden matches: %v", err)
+				}
+				ReleaseElement(el)
+			}
+		}
+		if live := c.liveLookups(page); live != 0 {
+			t.Errorf("3 resolutions of %q retained %d remote objects", target, live)
+		}
+	}
+}
+
+func TestRefObjectBudget(t *testing.T) {
+	page, c := measuredPage(t)
+	page.MustSetDocumentContent(`<!doctype html><button onclick="this.dataset.n = String(Number(this.dataset.n||0)+1)">Run</button>`)
+	x, err := Extract(page, LevelContent, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev, err := BuildSnapshot(page, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ResolveRef(page, "@1", prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ReleaseElement(other)
+	c.measureLookup.Store(true)
+	for range 10 {
+		if err := ClickRef(page, "@1", prev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request, cancel := page.WithCancel()
+	el, err := ResolveRef(request, "@1", prev)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ReleaseElement(el)
+	if n := c.liveLookups(page); n != 0 {
+		t.Errorf("10 clicks and one cancelled lookup retained %d remote objects", n)
+	}
+	if _, err := el.Context(t.Context()).Eval(`() => this.tagName`); err == nil {
+		t.Error("cancelled lookup retained its node")
+	}
+	if v, err := other.Eval(`() => this.dataset.n`); err != nil || v.Value.Str() != "10" {
+		t.Fatalf("lost an independent handle or sent the wrong number of clicks: %v", err)
+	}
+}
+
+func TestFrameObjectBudget(t *testing.T) {
+	page, c := measuredPage(t)
+	page.MustSetDocumentContent(`<!doctype html><iframe srcdoc="<p>Sibling</p>"></iframe><iframe srcdoc="<button>Inner</button>"></iframe>`)
+	wait := page.Timeout(3 * time.Second)
+	defer wait.CancelTimeout()
+	if err := wait.Wait(rod.Eval(`() => !!frames[1]?.document?.querySelector("button")`)); err != nil {
+		t.Fatal(err)
+	}
+	x, err := Extract(page, LevelContent, "", false)
+	if err != nil || len(x.Refs) != 1 {
+		t.Fatalf("frame snapshot: %v", err)
+	}
+	prev, err := BuildSnapshot(page, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.liveNodes.Clear()
+	c.measureLookup.Store(true)
+	for range 3 {
+		el, err := ResolveRef(page, "@1", prev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, err := el.Eval(`() => this.textContent`); err != nil || v.Value.Str() != "Inner" {
+			t.Fatalf("frame owner released too early: %v", err)
+		}
+		ReleaseElement(el)
+	}
+	live := 0
+	c.liveNodes.Range(func(_, _ any) bool { live++; return true })
+	if other := c.liveLookups(page); live != 0 || other != 0 {
+		t.Errorf("3 frame resolutions left %d DOM handles and %d other remote objects", live, other)
+	}
+}
+
+func TestSelectorPollBudget(t *testing.T) {
+	page, c := measuredPage(t)
+	page.MustSetDocumentContent(`<!doctype html><button>Ready</button><button>Next</button><div hidden>Secret</div>`)
+	c.measureLookup.Store(true)
+	for range 5 {
+		if !HasSelector(page, "button") || CountSelector(page, "button") != 2 {
+			t.Fatal("wrong number of buttons")
+		}
+		if err := WaitForSelector(page, "button", 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := WaitForText(page, "Ready", time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.checkLookups(t, page, 20)
+	// A negative probe cannot consume the deadline of other conditions.
+	p := page.Timeout(time.Second)
+	defer p.CancelTimeout()
+	if HasSelector(p, "#absent") || p.GetContext().Err() != nil {
+		t.Error("negative probe should return without waiting")
+	}
+	if HasSelector(page, "[") || CountSelector(page, "[") != 0 {
+		t.Error("malformed CSS must not match")
+	}
+	if err := WaitForText(page, "Secret", 50*time.Millisecond); err == nil {
+		t.Error("matched hidden text")
+	}
+	page.MustEval(`() => { setTimeout(() => document.body.id = 'late', 30) }`)
+	if err := WaitForSelector(page, "#late", 2); err != nil {
+		t.Fatalf("missed delayed selector: %v", err)
+	}
 }
 
 func TestBrowserWorkBudget(t *testing.T) {
@@ -133,10 +399,19 @@ func TestBrowserWorkBudget(t *testing.T) {
 			t.Fatalf("scoped and fallback %s results differ", level)
 		}
 	}
+	if n := c.axEnables.Load(); n != 1 {
+		t.Errorf("enabled accessibility %d times on one session, want once", n)
+	}
+	if err := (proto.AccessibilityDisable{}).Call(page); err != nil {
+		t.Fatal(err)
+	}
 	page.MustSetDocumentContent("<!doctype html><button><span>Static</span></button>")
 	initial, err := Extract(page, LevelSkeleton, "", false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if n := c.axEnables.Load(); n != 2 || len(initial.Refs) != 1 {
+		t.Errorf("accessibility after disable: enables=%d refs=%d", n, len(initial.Refs))
 	}
 	prev, err := BuildSnapshot(page, initial)
 	if err != nil {

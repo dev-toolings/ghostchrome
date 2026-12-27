@@ -177,6 +177,8 @@ func mcpArg(op string, arg ops.SurfaceArg) string {
 			parts = append(parts, "mcpgo.WithIntegerItems()")
 		case ops.ArgBoolean:
 			parts = append(parts, "mcpgo.WithBooleanItems()")
+		case ops.ArgObject:
+			parts = append(parts, `mcpgo.Items(map[string]any{"type":"object"})`)
 		default:
 			panic(unreachable(op, arg.Name, "item type "+string(arg.Items)))
 		}

@@ -150,6 +150,10 @@ doctor and process tree to distinguish an active profile from an orphan process.
 
 ## CLI mode
 
+For an unattended suite use `ghostchrome test suite.json --json`. It uses
+fresh contexts. Keep session, profile and attach options off this command.
+Require an explicit final expectation. Treat a nonzero exit as a failure.
+
 Use the installed `ghostchrome` command for short flows and named sessions. The
 first command starts the managed browser; later commands reuse its tab, cookies,
 and refs. Use `-s <name>` consistently, or set `GHOSTCHROME_SESSION`.
@@ -177,7 +181,7 @@ session only when the browser itself is unhealthy.
 
 ## MCP mode
 
-Use the registered Ghostchrome MCP connection and its 20 browser tools. Start
+Use the registered Ghostchrome MCP connection and its 21 browser tools. Start
 with `snapshot` when entering or revisiting a page; it combines page status,
 console/network observations, and a compact DOM with refs. Continue with
 `navigate`, `click`, `type`, `select`, `press`, `hover`, `drag`, `swipe`,
@@ -185,6 +189,13 @@ console/network observations, and a compact DOM with refs. Continue with
 `screenshot`, `back`, `forward`, or `network` as the task requires. Use
 `network` to audit the requests of a page load and the code that issued them. Verify state after each
 mutating operation.
+
+For a known workflow use `scenario`. Start with `navigate` in a fresh
+context, or set `current:true` only when the task needs the open page.
+Use durable selectors and a final `expect`. Never automatically repeat a
+write after `unknown`. Inspect the saved application state first. For
+interactive actions on a changing page request `bound_refs:true` on
+`snapshot` and pass the whole ref back, including its suffix.
 
 Call `emulate` before checking a responsive layout, a mobile shell, or a
 progressive web app. The default context is a desktop viewport with a fine

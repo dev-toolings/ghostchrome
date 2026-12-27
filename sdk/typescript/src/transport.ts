@@ -38,7 +38,7 @@ export interface SubprocessTransportOptions {
   flags?: string[];
   /** Environment variables for the child process. Default: inherits process.env. */
   env?: NodeJS.ProcessEnv;
-  /** Timeout in ms for each op. 0 = no timeout. Default: 30000 (matches the Python SDK). */
+  /** Explicit op timeout in ms. Zero disables it. Defaults to at least 30000, allowing for scenario cleanup. */
   opTimeoutMs?: number;
 }
 
@@ -56,7 +56,7 @@ export class SubprocessTransport implements Transport {
   private readonly command: string;
   private readonly spawnArgs: string[];
   private readonly env: NodeJS.ProcessEnv | undefined;
-  private readonly opTimeoutMs: number;
+  private readonly opTimeoutMs: number | undefined;
 
   private proc: ChildProcess | null = null;
   private readonly pending = new Map<string, PendingRequest>();
@@ -69,7 +69,7 @@ export class SubprocessTransport implements Transport {
     const flags = options.flags ?? [];
     this.spawnArgs = [...base, ...flags];
     this.env = options.env;
-    this.opTimeoutMs = options.opTimeoutMs ?? 30_000;
+    this.opTimeoutMs = options.opTimeoutMs;
   }
 
   // -------------------------------------------------------------------------
@@ -135,15 +135,17 @@ export class SubprocessTransport implements Transport {
 
     return new Promise<OpResponse<R>>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      if (this.opTimeoutMs > 0) {
+      const budget = req.op === "scenario" ? Number(req.args?.timeout_ms || 30_000) : 0;
+      const timeout = this.opTimeoutMs ?? (budget > 0 && budget <= 120_000 ? Math.max(30_000, budget + 10_000) : 30_000);
+      if (timeout > 0) {
         timer = setTimeout(() => {
           this.pending.delete(req.id);
           reject(
             new Error(
-              `SubprocessTransport: op "${req.op}" (id=${req.id}) timed out after ${this.opTimeoutMs}ms`
+              `SubprocessTransport: op "${req.op}" (id=${req.id}) timed out after ${timeout}ms`
             )
           );
-        }, this.opTimeoutMs);
+        }, timeout);
       }
 
       this.pending.set(req.id, {

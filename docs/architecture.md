@@ -25,7 +25,7 @@ SDK contract are generated from it.
   |                                                                   |
   |  cli/          cobra commands, one file per command               |
   |    agent.go    JSONL stdio loop, the SDK transport                |
-  |  mcp/          JSON-RPC over stdio, 20 tools                      |
+  |  mcp/          JSON-RPC over stdio, 21 tools                      |
   |  ai/           LLM tool_use loop, Anthropic + OpenAI providers    |
   +-------------+-----------------+---------------------+-------------+
                 |                 |                     |
@@ -88,7 +88,7 @@ than drawn as if it were already closed.
 ```text
                      +--------------------------+
                      | internal/ops/ops.go      |
-                     | Catalog(): 33 ops        |
+                     | Catalog(): 35 ops        |
                      | name, args, surfaces     |
                      +------------+-------------+
                                   |
@@ -104,8 +104,8 @@ than drawn as if it were already closed.
   +-----+------+ +----+-------------+ +-------+---------+ +-+-------------+
   | contracts/ | | internal/runtime | | internal/       | | internal/     |
   | commands   | | handlers_gen.go  | | surface/mcp/    | | surface/ai/   |
-  | .json      | | 25 jsonl ops     | | tools_gen.go    | | tools_gen.go  |
-  |            | |                  | | 20 mcp tools    | | 14 ai tools   |
+  | .json      | | 26 jsonl ops     | | tools_gen.go    | | tools_gen.go  |
+  |            | |                  | | 21 mcp tools    | | 14 ai tools   |
   +-----+------+ +------------------+ +-----------------+ +---------------+
         |
         v
@@ -183,7 +183,9 @@ Legend:
 
 | Path | Responsibility |
 |---|---|
-| `internal/ops/ops.go` | The catalog: 33 ops with args, summaries and surface exposure. Carries the `//go:generate` directive. |
+| `internal/ops/ops.go` | The 35 operations with arguments, summaries and exposure. Carries the `//go:generate` directive. |
+| `internal/core/scenario/` | Step validation, dispatch, assertions, isolated context pool and optional WebDriver sessions. |
+| `internal/runtime/scenario.go` | Bind an opt-in current page or acquire the isolated JSONL test pool. |
 | `internal/ops/validate.go` | Catalog invariants the generator refuses to bypass. |
 | `internal/ops/gen/gen.go` | Renders the contract and the three registration tables. |
 | `internal/ops/cmd/gen/main.go` | `//go:build ignore` writer invoked by `go generate`. |
@@ -262,8 +264,9 @@ Legend:
 | Daemon (default) | any command, no flag | reused | Implicit "default" session, persistent across invocations |
 | Explicit attach | `--connect=auto`, `--connect=ws://...` | reused | Share one Chrome between agents |
 | Cold spawn | `GHOSTCHROME_NO_DAEMON=1` | spawned | Documented escape hatch only |
-| MCP server | `ghostchrome mcp`, `ghostchrome-mcp` | reused or spawned | 20 stdio tools for an LLM host |
-| JSONL agent | `ghostchrome agent` | reused or spawned | The SDK transport, 25 ops over stdio |
+| MCP server | `ghostchrome mcp`, `ghostchrome-mcp` | reused or spawned | 21 stdio tools for an LLM host |
+| Verified suite | `ghostchrome test` | dedicated | Fresh Chromium contexts or explicit local WebDriver sessions |
+| JSONL agent | `ghostchrome agent` | reused or spawned | The SDK transport, 26 operations over stdio |
 | AI loop | `ghostchrome ai` | reused or spawned | Autonomous LLM-driven browsing, 14 tools |
 | Live dashboard | `ghostchrome dashboard` | reused or spawned | Real-time viewport stream |
 
@@ -288,13 +291,14 @@ under the default cobra listing.
 
 ## Op surface
 
-33 ops in the catalog. The three surfaces do not expose the same subset, and
-the divergences are deliberate; `internal/ops/ops.go` documents each one.
+The catalog has 35 operations. `internal/ops/ops.go` defines the subset
+for each protocol. See [verified scenarios](scenarios.md) for action and
+isolation semantics.
 
 | Surface | Count | Ops |
 |---|---|---|
-| `jsonl` | 25 | `back` `check` `click` `close` `dblclick` `dialog` `errors` `eval` `extract` `fill` `forward` `hover` `init` `navigate` `press` `reload` `screenshot` `scroll_by` `scroll_to` `select` `tabs` `type` `uncheck` `url` `wait` |
-| `mcp` | 19 | `back` `click` `dialog` `drag` `emulate` `eval` `fill_form` `forward` `hover` `navigate` `press` `screenshot` `select` `snapshot` `swipe` `tabs` `type` `upload` `wait_for` |
+| `jsonl` | 26 | `back` `check` `click` `close` `dblclick` `dialog` `errors` `eval` `extract` `fill` `forward` `hover` `init` `navigate` `press` `reload` `scenario` `screenshot` `scroll_by` `scroll_to` `select` `tabs` `type` `uncheck` `url` `wait` |
+| `mcp` | 21 | `back` `click` `dialog` `drag` `emulate` `eval` `fill_form` `forward` `hover` `navigate` `network` `press` `scenario` `screenshot` `select` `snapshot` `swipe` `tabs` `type` `upload` `wait_for` |
 | `ai` | 14 | `click` `done` `errors` `eval` `extract` `hover` `navigate` `press` `scroll_by` `scroll_to` `select` `type` `url` `wait` |
 
 Notable divergences: `snapshot` is MCP-only because it bundles navigate,

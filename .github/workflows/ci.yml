@@ -65,7 +65,7 @@ jobs:
       - name: Check CDP call counts, event history allocations and snapshot size
         run: >-
           go test -count=1 -v ./internal/core/engine ./internal/surface/mcp
-          -run '^Test(BrowserWorkBudget|ObserverHistoryCost|CompactSnapshotBudget|CompactSnapshotRefs|ActionWatchCleanup|PopupLostMouseRelease)$'
+          -run '^Test(BrowserWorkBudget|AXProjectionBudget|ScopedSelectorBudget|SelectorPollBudget|RefObjectBudget|FrameObjectBudget|LocatorObjectBudget|ObserverHistoryCost|SnapshotMetadataBudget|CompactSnapshotBudget|CompactSnapshotRefs|ActionWatchCleanup|PopupLostMouseRelease|BoundRefsCannotChangeTargets|NavigationDiscardsSameNamedRef)$'
       # The release gate is the real 10k-op loop, not the 20-op developer
       # default used by the ordinary integration suite.
       - run: GHOSTCHROME_CONFORMANCE_OPS=10000 go test ./internal/core/engine -run TestConformanceCoreLoop -count=1 -timeout 30m
@@ -81,6 +81,15 @@ jobs:
         with:
           chrome-version: stable
       - run: go test -count=1 -race ./...
+      - name: Verify isolated scenarios, server orders and injected faults
+        run: |
+          go build -o "$RUNNER_TEMP/ghostchrome" ./cmd/ghostchrome
+          python3 tools/benchmark/scenarios.py --binary "$RUNNER_TEMP/ghostchrome" --workers 4 --count 30
+          python3 tools/benchmark/scenarios.py --binary "$RUNNER_TEMP/ghostchrome" --set faults --count 7
+      - name: Check cancellation and cleanup with an active peer
+        run: |
+          go build -o "$RUNNER_TEMP/ghostchrome-mcp" ./cmd/ghostchrome-mcp
+          python3 tools/benchmark/scenario_mcp.py --binary "$RUNNER_TEMP/ghostchrome-mcp" --rounds 1 --count 3
 
   windows-smoke:
     runs-on: windows-latest

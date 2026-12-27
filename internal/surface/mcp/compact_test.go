@@ -7,11 +7,71 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dev-toolings/ghostchrome/internal/core/engine"
+	"github.com/go-rod/rod/lib/cdp"
+	"github.com/go-rod/rod/lib/defaults"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
+
+type snapshotInfoCount struct{ calls atomic.Int32 }
+
+func (counter *snapshotInfoCount) Println(args ...any) {
+	for _, arg := range args {
+		if request, ok := arg.(*cdp.Request); ok && request.Method == "Target.getTargetInfo" {
+			counter.calls.Add(1)
+		}
+	}
+}
+
+func TestSnapshotMetadataBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	old := defaults.CDP
+	defer func() { defaults.CDP = old }()
+	counter := &snapshotInfoCount{}
+	defaults.CDP = counter
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, `<!doctype html><title>Fixture %s</title><section><button>Send</button></section>`, r.URL.Path)
+	}))
+	defer site.Close()
+	s := New(Options{Headless: true})
+	defer s.Close()
+	check := func(path string, args map[string]any) {
+		t.Helper()
+		counter.calls.Store(0)
+		failed, text := callTool(t, s.handleSnapshot, args)
+		if failed || !strings.Contains(text, site.URL+path) || !strings.Contains(text, "Fixture "+path) || !strings.Contains(text, "Send") {
+			t.Fatal("missing snapshot metadata or control")
+		}
+		if refs := s.refs(); refs == nil || refs.Title != "Fixture "+path || refs.URL != site.URL+path {
+			t.Fatal("saved refs are bound to different metadata")
+		}
+		if n := counter.calls.Load(); n != 1 {
+			t.Errorf("snapshot read page metadata %d times, want one read for response and refs", n)
+		}
+	}
+	for i, args := range []map[string]any{{}, {"selector": "section", "compact": true, "bound_refs": true}} {
+		path := fmt.Sprintf("/page%d", i)
+		if failed, _ := callTool(t, s.handleNavigate, map[string]any{"url": site.URL + path, "wait": "load"}); failed {
+			t.Fatal("fixture navigation failed")
+		}
+		check(path, args)
+	}
+	if failed, _ := callTool(t, s.handleTabs, map[string]any{"action": "new", "url": site.URL + "/other"}); failed {
+		t.Fatal("fixture tab creation failed")
+	}
+	check("/other", map[string]any{})
+	index := tabIndex(t, listedTabs(t, s), "Fixture /page1")
+	if failed, _ := callTool(t, s.handleTabs, map[string]any{"action": "switch", "index": index}); failed {
+		t.Fatal("fixture tab switch failed")
+	}
+	check("/page1", map[string]any{"compact": true})
+}
 
 func TestCompactSnapshotBudget(t *testing.T) {
 	dom := &engine.ExtractionResult{

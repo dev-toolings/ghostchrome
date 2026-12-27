@@ -38,7 +38,7 @@ func (s *PageSession) Timeout() time.Duration {
 
 // ResolveRefSemantic resolves @N by backend node id, then by role+name+nth
 // when the node was replaced (typical SPA rerender without navigation).
-func ResolveRefSemantic(page *rod.Page, ref string, snapshot *PageSnapshot) (*rod.Element, error) {
+func ResolveRefSemantic(page *rod.Page, ref string, snapshot *PageSnapshot) (resolved *rod.Element, err error) {
 	parsed, err := parseRef(ref)
 	if err != nil {
 		return nil, err
@@ -46,20 +46,36 @@ func ResolveRefSemantic(page *rod.Page, ref string, snapshot *PageSnapshot) (*ro
 	if snapshot == nil {
 		return nil, fmt.Errorf("%w: run preview, extract, or navigate --extract first", ErrStaleRef)
 	}
+	if snapshot.TargetID != "" && (page == nil || string(page.TargetID) != snapshot.TargetID) {
+		return nil, fmt.Errorf("%w: snapshot belongs to a different target", ErrStaleRef)
+	}
 	info, ok := snapshot.Refs[parsed]
 	if !ok || (info.BackendNodeID == 0 && info.Role == "") {
 		return nil, fmt.Errorf("%w: ref %s not found in last snapshot", ErrStaleRef, parsed)
 	}
-	src := pageForFrame(page, info.FrameID)
+	src, frames := pageForFrame(page, info.FrameID)
 	if src == nil {
 		return nil, fmt.Errorf("%w: frame for ref %s is no longer attached", ErrStaleRef, parsed)
+	}
+	if len(frames) != 0 {
+		// In-process frames need the owner's handle for input geometry.
+		// Transfer those handles only to the final, successful resolution.
+		defer func() {
+			if resolved != nil {
+				if g, ok := resolved.Page().GetContext().Value(elementGroupKey{}).(*elementGroup); ok {
+					g.frames = frames
+					return
+				}
+			}
+			releaseFrameElements(frames)
+		}()
 	}
 	if info.BackendNodeID != 0 {
 		if el, err := liveElementFromBackend(src, info.BackendNodeID); err == nil {
 			return el, nil
 		}
 	}
-	if strings.TrimSpace(info.Role) == "" {
+	if strings.Contains(parsed, "~") || strings.TrimSpace(info.Role) == "" {
 		return nil, fmt.Errorf("%w: ref %s is no longer attached", ErrStaleRef, parsed)
 	}
 	el, err := resolveByRoleNameNth(src, info.Role, info.Name, info.Nth)
@@ -69,38 +85,38 @@ func ResolveRefSemantic(page *rod.Page, ref string, snapshot *PageSnapshot) (*ro
 	return el, nil
 }
 
-func pageForFrame(page *rod.Page, frame proto.PageFrameID) *rod.Page {
+func pageForFrame(page *rod.Page, frame proto.PageFrameID) (*rod.Page, []*rod.Element) {
 	if page == nil || frame == "" || page.FrameID == frame {
-		return page
+		return page, nil
 	}
 	return pageForFrameAt(page, frame, 0)
 }
 
-func pageForFrameAt(page *rod.Page, frame proto.PageFrameID, depth int) *rod.Page {
+func pageForFrameAt(page *rod.Page, frame proto.PageFrameID, depth int) (*rod.Page, []*rod.Element) {
 	if page == nil || depth >= maxIframeDepth {
-		return nil
-	}
-	if frame == "" || page.FrameID == frame {
-		return page
+		return nil, nil
 	}
 	iframes, err := frameElements(page, nil)
+	defer releaseFrameElements(iframes)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	for _, iframe := range iframes {
-		child, err := framePage(iframe)
+	for i, iframe := range iframes {
+		child, err := FramePage(iframe)
 		if err != nil || child == nil {
 			continue
 		}
 		StartFileChooserIntercept(child)
 		if child.FrameID == frame {
-			return child
+			iframes[i] = nil
+			return child, []*rod.Element{iframe}
 		}
-		if nested := pageForFrameAt(child, frame, depth+1); nested != nil && nested.FrameID == frame {
-			return nested
+		if nested, parents := pageForFrameAt(child, frame, depth+1); nested != nil {
+			iframes[i] = nil
+			return nested, append(parents, iframe)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func liveElementFromBackend(page *rod.Page, nodeID proto.DOMBackendNodeID) (*rod.Element, error) {
@@ -112,17 +128,17 @@ func liveElementFromBackend(page *rod.Page, nodeID proto.DOMBackendNodeID) (*rod
 		src = page.Timeout(250 * time.Millisecond)
 		defer src.CancelTimeout()
 	}
-	el, err := src.ElementFromNode(&proto.DOMNode{BackendNodeID: nodeID})
+	el, err := elementFromBackend(src, nodeID)
 	if err != nil {
 		return nil, err
 	}
-	// ElementFromNode can return a wrapper for a backend node that was
+	// A resolved element can wrap a backend node that was
 	// detached between the snapshot and this lookup. Verify attachment before
 	// treating it as a successful semantic resolution; otherwise ResolveRef
 	// may silently hand callers a dead element and skip the role/name fallback.
 	connected, err := el.Eval(`() => this.isConnected`)
 	if err != nil || connected == nil || connected.Value.Val() != true {
-		releaseElement(el)
+		ReleaseElement(el)
 		if err != nil {
 			return nil, err
 		}
@@ -149,7 +165,7 @@ func resolveByRoleNameNth(page *rod.Page, role, name string, nth int) (*rod.Elem
 	idx, err := chooseSemanticMatch(len(matches), nth)
 	for i, match := range matches {
 		if err != nil || i != idx {
-			releaseElement(match)
+			ReleaseElement(match)
 		}
 	}
 	if err != nil {
@@ -371,9 +387,9 @@ func withSemanticRetry(page *rod.Page, ref string, snapshot *PageSnapshot, fn fu
 	if err != nil {
 		return err
 	}
-	defer releaseElement(el)
+	defer ReleaseElement(el)
 	err = fn(el)
-	if err == nil || !isDetachedActionError(err) {
+	if err == nil || strings.Contains(ref, "~") || !isDetachedActionError(err) {
 		return err
 	}
 	parsed, perr := parseRef(ref)
@@ -384,7 +400,8 @@ func withSemanticRetry(page *rod.Page, ref string, snapshot *PageSnapshot, fn fu
 	if !ok || strings.TrimSpace(info.Role) == "" {
 		return err
 	}
-	src := pageForFrame(page, info.FrameID)
+	src, frames := pageForFrame(page, info.FrameID)
+	defer releaseFrameElements(frames)
 	if src == nil {
 		return fmt.Errorf("%w: frame for ref %s is no longer attached", ErrStaleRef, parsed)
 	}
@@ -392,7 +409,7 @@ func withSemanticRetry(page *rod.Page, ref string, snapshot *PageSnapshot, fn fu
 	if rerr != nil {
 		return fmt.Errorf("%w: ref %s", rerr, parsed)
 	}
-	defer releaseElement(replaced)
+	defer ReleaseElement(replaced)
 	return fn(replaced)
 }
 

@@ -323,6 +323,19 @@ mismatch, useful with `&&` chaining.
 | `no-network-4xx` | Zero failed (4xx/5xx) requests |
 | `count <selector>` | DOM element count matches `--eq`, `--gte`, `--lte` |
 
+### `test <file|->`
+
+Run a validated case or JSON array of cases. Chromium uses fresh contexts,
+including on an explicit `--repeat`. Use `--workers 4` for parallel runs,
+`--shard 1/2` for a subset, `--data parameters.json` for string parameters,
+`--json` for structured results and `--junit output.xml` for CI. A failed
+case exits nonzero. `--failure-layout output.svg` draws masked geometry.
+
+`ghostchrome test import recording.jsonl --expect-text "Saved"` turns a
+recording into a template on stdout. Fill in the required data before
+replay. See the [scenario guide](scenarios.md) for expectations, input
+limits and the optional Firefox and WebKitGTK drivers.
+
 ### Playwright CLI testing commands
 
 Top-level testing commands matching the Playwright CLI capability names. They
@@ -531,8 +544,8 @@ without `-s` reuse it while it is alive.
 
 ### `mcp`
 
-Run ghostchrome as a Model Context Protocol server (stdio). Exposes 11
-tools to LLM agents — see [`docs/mcp.md`](mcp.md).
+Run ghostchrome as a Model Context Protocol server over stdio. The [MCP
+reference](mcp.md) lists its 21 tools.
 
 ### `contexts`
 

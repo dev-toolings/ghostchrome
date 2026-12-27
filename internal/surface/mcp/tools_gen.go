@@ -99,6 +99,13 @@ func toolDefs() []toolDef {
 			mcpgo.WithString("ref", mcpgo.Description("Optional element ref to focus before pressing")),
 		), (*Server).handlePress},
 
+		{mcpgo.NewTool("scenario",
+			mcpgo.WithDescription("Run a verified sequence once. Isolated by default, start with navigate. Use current to act on this page. Stop on failure. Never retry an unknown action."),
+			mcpgo.WithArray("steps", mcpgo.Required(), mcpgo.Description("1-64 objects with op navigate(url), click/hover/frame(target), fill/select/upload(target,value), press(value), top, popup, opener or expect. Use unique CSS, testid=..., shadow=host >> child, getByRole, getByLabel or getByText. Attach expect to any step, required on last, e.g. {\"kind\":\"text\",\"value\":\"Done\"}. Kinds text, exact_text, title, url, value, count, visible, hidden, enabled, checked, no_console_errors, response(method,path,status), requests(method,path,value). Use target for element checks, string value for counts. Step timeout_ms <=30000."), mcpgo.Items(map[string]any{"type": "object"})),
+			mcpgo.WithBoolean("current", mcpgo.Description("Use this interactive page. Invalidates refs."), mcpgo.DefaultBool(false)),
+			mcpgo.WithInteger("timeout_ms", mcpgo.Description("Total budget up to 120000 ms."), mcpgo.DefaultNumber(30000)),
+		), (*Server).handleScenario},
+
 		{mcpgo.NewTool("screenshot",
 			mcpgo.WithDescription("Capture the current page (or one element by ref) as an image embedded in the MCP result. Defaults to WebP quality 60 — typically 30-70% lighter than JPEG/PNG for UI captures. Use annotate=true to overlay numbered borders on interactive elements."),
 			mcpgo.WithString("ref", mcpgo.Description("Capture only this element by @ref")),
@@ -122,6 +129,7 @@ func toolDefs() []toolDef {
 			mcpgo.WithString("level", mcpgo.Description("DOM extraction depth: skeleton (interactive only, smallest), content (default — adds text), full (everything named)"), mcpgo.Enum("skeleton", "content", "full"), mcpgo.DefaultString("content")),
 			mcpgo.WithString("selector", mcpgo.Description("Optional CSS selector scoping the DOM extraction to the subtree of its first match. The whole subtree is returned even when the element itself carries no role (a Next.js root, a Tailwind wrapper). A selector that matches nothing, or whose subtree holds no accessibility node, returns the full page plus a warning instead of failing. Only applies when url is omitted: with url, the snapshot always covers the whole page.")),
 			mcpgo.WithBoolean("compact", mcpgo.Description("Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests."), mcpgo.DefaultBool(false)),
+			mcpgo.WithBoolean("bound_refs", mcpgo.Description("Return refs bound to this snapshot and DOM node. Pass them back unchanged. Refresh after replacement."), mcpgo.DefaultBool(false)),
 		), (*Server).handleSnapshot},
 
 		{mcpgo.NewTool("swipe",

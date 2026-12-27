@@ -65,6 +65,14 @@ func CaptureMutationSnapshot(b *Browser, page *rod.Page, prev *PageSnapshot) (Sn
 		if err != nil {
 			return SnapshotDiff{Unchanged: true}, nil, err
 		}
+		if prev.BoundRefs() {
+			// A popup may have the same ordinal and backend ID as its opener.
+			if prev.TargetID == string(page.TargetID) {
+				result.BindRefs(prev)
+			} else {
+				result.BindRefs(nil)
+			}
+		}
 		curr, err := BuildSnapshot(page, result)
 		if err != nil {
 			return SnapshotDiff{Unchanged: true}, nil, err

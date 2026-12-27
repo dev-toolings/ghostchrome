@@ -19,6 +19,7 @@ import (
 
 	"github.com/dev-toolings/ghostchrome/internal/core/engine"
 	"github.com/dev-toolings/ghostchrome/internal/core/feedback"
+	"github.com/dev-toolings/ghostchrome/internal/core/scenario"
 	"github.com/go-rod/rod"
 )
 
@@ -33,6 +34,9 @@ type Config struct {
 	// BrowserOpts builds the launch/connect options. Called once, on the
 	// first EnsurePage.
 	BrowserOpts func() engine.BrowserOpts
+
+	// ScenarioProxy avoids resolving or starting a named interactive session.
+	ScenarioProxy string
 
 	// ResolveOutputPath validates and absolutises ObserveOut. Nil means
 	// "use the path as-is".
@@ -80,7 +84,8 @@ func (c Config) resolveOutputPath(p string) (string, error) {
 // the last snapshot, and the observer sidecar. Refs handed out by one op stay
 // valid for the next one.
 type Session struct {
-	cfg Config
+	cfg   Config
+	tests *scenario.Pool
 
 	browser         *engine.Browser
 	page            *rod.Page
@@ -134,6 +139,10 @@ func (s *Session) LastObservation() *feedback.Observation { return s.lastObserva
 // Shutdown releases the browser, the observer and the sidecar file. It is a
 // no-op on a bound session: the surface that owns the browser closes it.
 func (s *Session) Shutdown() {
+	if s.tests != nil {
+		s.tests.Close()
+		s.tests = nil
+	}
 	if s.external {
 		return
 	}
@@ -286,6 +295,18 @@ func (s *Session) Dispatch(op string, args json.RawMessage) (any, error) {
 // and the freshly built Observation, so callers do not have to duplicate the
 // snapshot bookkeeping around every dispatch.
 func (s *Session) RunOp(op string, args json.RawMessage) (any, *feedback.Observation, []engine.ObserverEvent, error) {
+	return s.RunOpContext(context.Background(), op, args)
+}
+
+// RunOpContext propagates the JSONL request lifetime to isolated scenarios.
+// Interactive operations keep the bound page context as their owner.
+func (s *Session) RunOpContext(ctx context.Context, op string, args json.RawMessage) (any, *feedback.Observation, []engine.ObserverEvent, error) {
+	// A test has its own evidence. Never drain an unrelated page's events or
+	// include that page's URL in an isolated report.
+	if op == "scenario" {
+		result, err := s.runScenario(ctx, args)
+		return result, nil, nil, err
+	}
 	tStart := time.Now().UnixMilli()
 	snapshotBefore := s.currentSnapshotIfAvailable()
 	result, err := s.Dispatch(op, args)
@@ -422,9 +443,11 @@ func (s *Session) observeMutation(b *engine.Browser, page *rod.Page, prev *engin
 		if err != nil {
 			return failure(err)
 		}
+		if prev.BoundRefs() {
+			result.BindRefs(nil)
+		}
 		if b != nil {
-			_ = b.SaveSnapshot(page, result)
-			if snap, serr := engine.BuildSnapshot(page, result); serr == nil {
+			if snap, serr := b.RecordExtraction(page, result, nil, true); serr == nil {
 				s.snapshot = snap
 			}
 		}

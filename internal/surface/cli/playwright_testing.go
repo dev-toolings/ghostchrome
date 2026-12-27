@@ -43,7 +43,9 @@ ghostchrome's current accessibility/text locator engine.`,
 		defer b.Close()
 		navigateIfRequested(page, flagTestingURL, "load")
 
-		if _, err := engine.WaitForLocator(page, loc, engine.StateVisible, 0); err != nil {
+		el, err := engine.WaitForLocator(page, loc, engine.StateVisible, 0)
+		engine.ReleaseElement(el)
+		if err != nil {
 			assertFail("verify-element-visible", err.Error())
 		}
 		assertPass("verify-element-visible", locatorSummary(loc))
@@ -117,6 +119,7 @@ Target can be an @ref/eN ref, a CSS selector, or omitted when --by-role /
 			assertFail("verify-value", err.Error())
 		}
 		got, err := elementValue(el)
+		engine.ReleaseElement(el)
 		if err != nil {
 			assertFail("verify-value", err.Error())
 		}

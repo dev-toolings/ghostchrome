@@ -51,6 +51,9 @@ func (s *Session) opNavigate(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.InvalidateRefs(); err != nil {
+		return nil, err
+	}
 	info, err := engine.Navigate(page, a.URL, a.Wait)
 	if err != nil {
 		return nil, err
@@ -58,15 +61,15 @@ func (s *Session) opNavigate(raw json.RawMessage) (any, error) {
 	if s.cfg.Stealth {
 		s.challengeRecovered = engine.WaitForBotChallenge(page, 45*time.Second)
 	}
-	if s.browser != nil {
-		_ = s.browser.InvalidateCachedExtract(page)
-	}
 	return info, nil
 }
 
 func (s *Session) opHistory(delta int) (any, error) {
 	_, page, err := s.EnsurePage()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.InvalidateRefs(); err != nil {
 		return nil, err
 	}
 	if err := engine.HistoryStep(page, delta, "load"); err != nil {
@@ -78,16 +81,14 @@ func (s *Session) opHistory(delta int) (any, error) {
 		out["url"] = info.URL
 		out["title"] = info.Title
 	}
-	if s.browser != nil {
-		_ = s.browser.InvalidateCachedExtract(page)
-	}
 	return out, nil
 }
 
 func (s *Session) opExtract(raw json.RawMessage) (any, error) {
 	var a struct {
-		Level    string `json:"level"`
-		Selector string `json:"selector"`
+		Level     string `json:"level"`
+		Selector  string `json:"selector"`
+		BoundRefs bool   `json:"bound_refs"`
 	}
 	if err := unmarshalArgs(raw, &a); err != nil {
 		return nil, err
@@ -95,7 +96,12 @@ func (s *Session) opExtract(raw json.RawMessage) (any, error) {
 	if a.Level == "" {
 		a.Level = "content"
 	}
-	level := engine.ExtractLevel(a.Level)
+	return s.Extract(engine.ExtractLevel(a.Level), a.Selector, a.BoundRefs, nil)
+}
+
+// Extract shares the JSONL extraction path with MCP. info is valid only for
+// the read-only request whose target liveness probe returned it.
+func (s *Session) Extract(level engine.ExtractLevel, selector string, bound bool, info *proto.TargetTargetInfo) (*engine.ExtractionResult, error) {
 	if err := engine.ValidateExtractLevel(level); err != nil {
 		return nil, err
 	}
@@ -105,21 +111,22 @@ func (s *Session) opExtract(raw json.RawMessage) (any, error) {
 	}
 	// includeSSR opts in on the recovery path (see challengeRecovered doc).
 	// One-shot: consumeChallengeRecovered resets it immediately after reading.
-	result, err := engine.Extract(page, level, a.Selector, s.consumeChallengeRecovered())
+	result, err := engine.Extract(page, level, selector, s.consumeChallengeRecovered())
 	if err != nil {
 		return nil, err
+	}
+	if bound {
+		result.BindRefs(nil)
 	}
 	// A scoped extraction numbers its refs from @1 inside the subtree, so it
 	// must become the ref table too: resolving those refs against the previous
 	// full-page table made @N click a different element. Its partial tree must
 	// never serve as the cached full-page extraction, though.
-	_ = b.SaveSnapshot(page, result)
-	if a.Selector != "" {
-		_ = b.InvalidateCachedExtract(page)
+	snap, err := b.RecordExtraction(page, result, info, selector == "")
+	if err != nil {
+		return nil, err
 	}
-	if snap, serr := engine.BuildSnapshot(page, result); serr == nil {
-		s.snapshot = snap
-	}
+	s.snapshot = snap
 	return result, nil
 }
 
@@ -231,6 +238,9 @@ func (s *Session) opReload(_ json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.InvalidateRefs(); err != nil {
+		return nil, err
+	}
 	if err := engine.ReloadPage(page, "load"); err != nil {
 		return nil, err
 	}
@@ -239,9 +249,6 @@ func (s *Session) opReload(_ json.RawMessage) (any, error) {
 	if info != nil {
 		out["url"] = info.URL
 		out["title"] = info.Title
-	}
-	if s.browser != nil {
-		_ = s.browser.InvalidateCachedExtract(page)
 	}
 	return out, nil
 }
@@ -276,6 +283,7 @@ func (s *Session) opType(raw json.RawMessage) (any, error) {
 			if err != nil {
 				return err
 			}
+			defer engine.ReleaseElement(el)
 			return engine.SubmitOnElement(page, el)
 		}
 		return nil

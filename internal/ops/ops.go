@@ -319,6 +319,7 @@ func Catalog() []Op {
 			Args: []Arg{
 				{Name: "level", Type: ArgString, Required: false, Description: "skeleton | content | full (default: content)"},
 				{Name: "selector", Type: ArgString, Required: false, Description: "Optional CSS selector to scope extraction"},
+				{Name: "bound_refs", Type: ArgBoolean, Description: "Scope each ref to this snapshot and its exact DOM node."},
 			},
 			Surfaces: []string{"jsonl", "ai"},
 			AI: &SurfaceSpec{
@@ -327,6 +328,7 @@ func Catalog() []Op {
 				Args: []SurfaceArg{
 					{Name: "level", Type: ArgString, Description: "Default content. Use skeleton for huge pages.", Enum: []string{"skeleton", "content", "full"}},
 					{Name: "selector", Type: ArgString, Description: "Optional CSS selector to scope the extraction"},
+					{Name: "bound_refs", Type: ArgBoolean, Description: "Return refs bound to this snapshot and DOM node. Pass them back unchanged."},
 				},
 			},
 		},
@@ -470,6 +472,24 @@ func Catalog() []Op {
 			Surfaces: []string{"jsonl"},
 		},
 		{
+			Name:    "scenario",
+			Summary: "Run ordered actions once and verify their effects in a fresh test context or on the current page.",
+			Args: []Arg{
+				{Name: "steps", Type: ArgArray, Required: true, Description: "1-64 steps with op, optional url, target, value, expect and timeout_ms. The last step requires expect."},
+				{Name: "current", Type: ArgBoolean, Description: "Explicitly use the current page instead of an isolated context."},
+				{Name: "timeout_ms", Type: ArgInteger, Description: "Whole scenario deadline (default 30000, max 120000)."},
+			},
+			Surfaces: []string{"jsonl", "mcp"},
+			MCP: &SurfaceSpec{
+				Description: "Run a verified sequence once. Isolated by default, start with navigate. Use current to act on this page. Stop on failure. Never retry an unknown action.",
+				Args: []SurfaceArg{
+					{Name: "steps", Type: ArgArray, Items: ArgObject, Required: true, Description: `1-64 objects with op navigate(url), click/hover/frame(target), fill/select/upload(target,value), press(value), top, popup, opener or expect. Use unique CSS, testid=..., shadow=host >> child, getByRole, getByLabel or getByText. Attach expect to any step, required on last, e.g. {"kind":"text","value":"Done"}. Kinds text, exact_text, title, url, value, count, visible, hidden, enabled, checked, no_console_errors, response(method,path,status), requests(method,path,value). Use target for element checks, string value for counts. Step timeout_ms <=30000.`},
+					{Name: "current", Type: ArgBoolean, Description: "Use this interactive page. Invalidates refs.", Default: false},
+					{Name: "timeout_ms", Type: ArgInteger, Description: "Total budget up to 120000 ms.", Default: 30000},
+				},
+			},
+		},
+		{
 			Name:    "screenshot",
 			Summary: "Capture the current viewport (or element) as a PNG/JPEG/WebP image.",
 			Args: []Arg{
@@ -559,6 +579,7 @@ func Catalog() []Op {
 				{Name: "level", Type: ArgString, Required: false, Description: "skeleton | content | full (default: content)"},
 				{Name: "selector", Type: ArgString, Required: false, Description: "Optional CSS selector scoping the DOM extraction to the first match's subtree (ignored when url is given)"},
 				{Name: "compact", Type: ArgBoolean, Description: "Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests."},
+				{Name: "bound_refs", Type: ArgBoolean, Description: "Scope each ref to its exact snapshot and DOM node."},
 			},
 			Surfaces: []string{"mcp"},
 			MCP: &SurfaceSpec{
@@ -569,6 +590,7 @@ func Catalog() []Op {
 					{Name: "level", Type: ArgString, Description: "DOM extraction depth: skeleton (interactive only, smallest), content (default — adds text), full (everything named)", Enum: []string{"skeleton", "content", "full"}, Default: "content"},
 					{Name: "selector", Type: ArgString, Description: "Optional CSS selector scoping the DOM extraction to the subtree of its first match. The whole subtree is returned even when the element itself carries no role (a Next.js root, a Tailwind wrapper). A selector that matches nothing, or whose subtree holds no accessibility node, returns the full page plus a warning instead of failing. Only applies when url is omitted: with url, the snapshot always covers the whole page."},
 					{Name: "compact", Type: ArgBoolean, Description: "Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests.", Default: false},
+					{Name: "bound_refs", Type: ArgBoolean, Description: "Return refs bound to this snapshot and DOM node. Pass them back unchanged. Refresh after replacement.", Default: false},
 				},
 			},
 		},

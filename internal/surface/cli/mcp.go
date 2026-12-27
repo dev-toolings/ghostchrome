@@ -58,9 +58,10 @@ Wire-up (one-time):
   # Codex
   codex mcp add ghostchrome -- ghostchrome mcp
 
-The server speaks MCP 2025-11-25 and exposes 20 tools:
+The server speaks MCP 2025-11-25 and exposes 21 tools:
 
   snapshot       page status, errors, network and DOM with refs (compact=true for inline refs and failed requests only)
+  scenario       verify a sequence of actions in an isolated context or on the current page
   navigate       go to URL without snapshot
   click          click @ref
   type           type text into @ref (with submit=true to press Enter)

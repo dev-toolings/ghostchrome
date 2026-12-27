@@ -31,8 +31,9 @@ func ToolSpecs() []ToolSpec {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"level":    map[string]any{"type": "string", "description": "Default content. Use skeleton for huge pages.", "enum": []string{"skeleton", "content", "full"}},
-					"selector": map[string]any{"type": "string", "description": "Optional CSS selector to scope the extraction"},
+					"level":      map[string]any{"type": "string", "description": "Default content. Use skeleton for huge pages.", "enum": []string{"skeleton", "content", "full"}},
+					"selector":   map[string]any{"type": "string", "description": "Optional CSS selector to scope the extraction"},
+					"bound_refs": map[string]any{"type": "boolean", "description": "Return refs bound to this snapshot and DOM node. Pass them back unchanged."},
 				},
 			},
 		},

@@ -22,6 +22,7 @@ The project optimizes for:
 | `skillbundle.go` | Repo-root package owning the `//go:embed` of the agent skill. |
 | `internal/surface/cli/` | Cobra commands. One file per command. Keep command files thin. |
 | `internal/core/engine/` | Shared browser, CDP, extraction, interaction, network, and state logic. |
+| `internal/core/scenario/` | Validated steps, read-only checks, bounded evidence, isolated Chromium pool, optional loopback WebDriver and BiDi. |
 | `internal/setup/` | Installation, transports, embedded skill bundle, diagnostics. |
 | `internal/compat/playwright/` | Playwright CLI config schema and value rules. |
 | `internal/ops/` | Canonical operation catalog; `internal/ops/gen` renders every surface registration from it. |
@@ -46,8 +47,10 @@ The main `internal/core/engine/` split is:
 - Navigation and waiting: `internal/core/engine/navigator.go`, `internal/core/engine/wait.go`,
   `internal/core/engine/locator_wait.go`.
 - Extraction: `internal/core/engine/extractor.go` queries scoped AX subtrees
-  with a full-tree fallback. `action_watch.go` and `mutation.go` coordinate the
-  quiet-action wait and post-action diff.
+  with a full-tree fallback. `extraction_tree.go` decodes the fields used for
+  snapshots and refs. `action_watch.go` and `mutation.go` coordinate the
+  quiet-action wait and post-action diff. `bound_refs.go` scopes opt-in
+  references to a snapshot and backend node.
 - Frames: `internal/core/engine/frames.go`, shared discovery through closed shadow
   roots and CDP session routing for same-process and out-of-process frames.
 - Interaction: `internal/core/engine/interactor.go`, drag, drop, touch, human mode;

@@ -65,7 +65,8 @@ class SubprocessTransport(Transport):
         command:    Binary name or path (default ``"ghostchrome"``).
         args:       Extra positional args after the command (default ``["agent"]``).
         extra_flags: Additional CLI flags appended after ``args``.
-        timeout:    Per-call read timeout in seconds (default 30).
+        timeout:    Explicit read timeout. By default allow at least 30 seconds,
+                    including the scenario budget and cleanup if longer.
     """
 
     def __init__(
@@ -73,7 +74,7 @@ class SubprocessTransport(Transport):
         command: str = "ghostchrome",
         args: list[str] | None = None,
         extra_flags: list[str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = None,
     ) -> None:
         self._command = command
         self._args = args if args is not None else ["agent"]
@@ -172,7 +173,14 @@ class SubprocessTransport(Transport):
                 self._proc.stdin.flush()
 
             try:
-                response = q.get(timeout=self._timeout)
+                timeout = self._timeout
+                if timeout is None:
+                    timeout = 30.0
+                    if op == "scenario":
+                        ms = (args or {}).get("timeout_ms") or 30000
+                        if isinstance(ms, int) and 0 < ms <= 120000:
+                            timeout = max(timeout, ms / 1000 + 10)
+                response = q.get(timeout=timeout)
             except Empty:
                 raise TransportError(f"timeout waiting for response to op={op!r} id={rid!r}")
 
