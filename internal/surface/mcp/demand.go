@@ -253,7 +253,13 @@ func (h *demandHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *demandHub) stopIfEmptyLocked() {
-	if !h.stopping && len(h.clients) == 0 && h.active == 0 {
+	if len(h.clients) == 0 && h.active == 0 {
+		h.stopLocked()
+	}
+}
+
+func (h *demandHub) stopLocked() {
+	if !h.stopping {
 		h.stopping = true
 		close(h.done)
 	}

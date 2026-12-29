@@ -90,6 +90,13 @@ func (h *demandHub) control(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 	case r.Method == "POST" && r.URL.Path == "/gc":
 		s = h.collect(time.Now(), true)
+	case r.Method == "POST" && r.URL.Path == "/reload":
+		// Stop admitting work under the same lock as begin. HTTP shutdown
+		// drains accepted calls before close releases their browsers.
+		h.mu.Lock()
+		h.stopLocked()
+		s = h.statusLocked()
+		h.mu.Unlock()
 	default:
 		http.NotFound(w, r)
 		return

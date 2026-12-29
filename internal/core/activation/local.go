@@ -176,6 +176,21 @@ func Control(home string) (net.Listener, func(), error) {
 
 // Inspect does not signal a PID, enumerate Chrome targets, or touch stdio clients.
 func Inspect(home string, collect bool) (Status, error) {
+	if collect {
+		return controlRequest(home, http.MethodPost, "/gc")
+	}
+	return controlRequest(home, http.MethodGet, "/ps")
+}
+
+// ErrReloadUnsupported identifies workers predating the private reload route.
+var ErrReloadUnsupported = errors.New("worker does not support graceful reload")
+
+// Drain stops admission on the current worker without waking a dormant socket.
+func Drain(home string) (Status, error) {
+	return controlRequest(home, http.MethodPost, "/reload")
+}
+
+func controlRequest(home, method, route string) (Status, error) {
 	d := Dir(home)
 	dormant := Status{Reason: "dormant"}
 	if err := private(d, true); errors.Is(err, os.ErrNotExist) {
@@ -189,10 +204,6 @@ func Inspect(home string, collect bool) (Status, error) {
 	}}
 	defer tr.CloseIdleConnections()
 	c := http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	method, route := "GET", "/ps"
-	if collect {
-		method, route = "POST", "/gc"
-	}
 	req, err := http.NewRequestWithContext(context.Background(), method, "http://localhost"+route, nil)
 	if err != nil {
 		return Status{}, err
@@ -205,6 +216,9 @@ func Inspect(home string, collect bool) (Status, error) {
 		return Status{}, err
 	}
 	defer resp.Body.Close()
+	if route == "/reload" && resp.StatusCode == http.StatusNotFound {
+		return Status{}, ErrReloadUnsupported
+	}
 	if resp.StatusCode != http.StatusOK {
 		return Status{}, fmt.Errorf("control returned %d", resp.StatusCode)
 	}
