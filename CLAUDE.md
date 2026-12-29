@@ -254,7 +254,11 @@ the listener to `internal/core/activation/`. The HTTP hub in
 `internal/surface/mcp/demand.go` owns the worker, one interactive server per
 session and a shared isolated scenario pool. Never attach a persistent profile
 or external Chrome in this mode. Keep `ps` and `gc` on the private Unix socket
-so neither command wakes the worker. Validate with `tools/benchmark/on_demand.py`
+so neither command wakes the worker. `internal/setup/activation_upgrade.go`
+coordinates same-path upgrades and worker version checks. Keep the private
+reload route in `internal/surface/mcp/demand_serve.go` separate from MCP tools.
+Drain accepted calls and preserve the OS socket and client settings.
+Validate with `tools/benchmark/on_demand.py`
 and `tools/benchmark/on_demand_isolation.py` as described in `docs/mcp.md`.
 Reuse one executable path for socket tests. The Linux integration job checks
 this invariant and the separation of test homes in `tools/benchmark/test_on_demand.py`.
@@ -274,9 +278,10 @@ hatch only (via `GHOSTCHROME_NO_DAEMON=1`).
 `ghostchrome setup --mode cli|mcp` (internal/setup) installs exactly one local transport. CLI mode
 installs `ghostchrome`; MCP mode installs the standalone `ghostchrome-mcp` and
 registers it for the selected global clients. Same-path MCP reinstalls preserve
-managed registrations, including tool approvals, and recreate missing entries.
-`setup switch --to ... --yes` is the
-only supported mode transition. The canonical English skill lives under
+managed registrations, including tool approvals. On-demand upgrades require
+the same installed clients. The shell installer delegates to the verified
+release CLI for this case. `setup switch --to ... --yes` is the only supported
+mode transition. The canonical English skill lives under
 `.claude/skills/ghostchrome/` and is copied unchanged to Claude, Codex, and Grok;
 it reads `~/.ghostchrome/install.json` and must use exactly one transport per flow.
 Use `ghostchrome setup doctor --strict` for installation/CDP diagnostics and keep

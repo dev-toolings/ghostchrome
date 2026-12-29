@@ -71,6 +71,8 @@ The main `internal/core/engine/` split is:
 - On-demand MCP uses `internal/setup/activation.go` for installation,
   `internal/core/activation/` for sockets and diagnostics, and
   `internal/surface/mcp/demand.go` for per-session ownership.
+  `internal/setup/activation_upgrade.go` handles upgrades through both
+  `setup --mode mcp` and `scripts/install.sh` without changing the user socket.
 
 ## Command Groups
 

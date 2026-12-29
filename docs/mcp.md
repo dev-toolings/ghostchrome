@@ -90,17 +90,43 @@ a separate Unix socket, never start Chrome and never signal a PID. The CLI
 binary exposes the same diagnostics as `ghostchrome ps` and `ghostchrome gc`.
 They cover the local on-demand worker only.
 
-When `ps` reports `dormant`, run `ghostchrome-mcp deactivate` before reinstalling,
-switching modes, changing activation settings or uninstalling. This restores
+When `ps` reports `dormant`, run `ghostchrome-mcp deactivate` before switching
+modes, changing the client set or activation settings, or uninstalling. This restores
 the managed stdio fields and removes the dedicated user socket. It refuses to
 unload a running worker. A `not-configured` result means there is no activation
 directory.
 
-To reinstall, run the new CLI's `setup --mode mcp` with the same clients and
-the matching server binary beside it. Setup preserves managed registrations
-that already point to the destination and recreates missing entries. Activate
-again with the original settings and clients. Reconnect running clients so
-they pick up the new loopback endpoint.
+### Upgrading an on-demand server
+
+For a managed user installation, run the release installer again. Omit
+`--clients` to retain the installed set, including any clients on stdio.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dev-toolings/ghostchrome/main/scripts/install.sh \
+  | bash -s -- --mode mcp
+~/.ghostchrome/bin/ghostchrome-mcp --version
+~/.ghostchrome/bin/ghostchrome-mcp ps
+```
+
+For an active socket, the installer verifies both release binaries and uses
+the CLI only during setup. With local builds, run the new CLI's
+`setup --mode mcp` with the matching `ghostchrome-mcp` beside it. Keep the
+same installation path. The endpoint, credential, service settings and
+managed registrations stay in place.
+
+An upgrade leaves a dormant socket asleep. If a different version is running,
+setup asks the worker over its private Unix socket to stop accepting work and
+finish requests already in progress. For older workers without this route,
+setup waits for zero active calls and stops the named user service through
+systemd or launchd. It then wakes the socket and checks the new worker's
+version. A reload failure is reported separately from the binary installation.
+Check `ps` and rerun setup if the old version is still serving.
+
+The same HTTP client can resume with its session handle, but the replacement
+starts without tabs, cookies or references. Navigate again and take a fresh
+snapshot. Verify any write whose result was interrupted before considering a
+retry. Stdio processes remain owned by the client and pick up the new binary
+when the client reconnects.
 
 ### Native socket checks
 
