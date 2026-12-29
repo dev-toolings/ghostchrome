@@ -99,8 +99,8 @@ ghostchrome/
   action and owns the CDP object groups for refs, locators and frames.
   Call `engine.ReleaseElement` on each returned handle, including discarded
   matches. `mutation.go` owns the post-action snapshot and ref table.
-  `pointer_target.go` checks stability, scrolls and releases the temporary
-  hit-test node before dispatching native input.
+  `pointer_target.go` can move the mouse between stability samples. Keep
+  the native hit test and temporary node release before mouse down.
 - `internal/core/scenario/` owns validated steps, checks, test browser
   leases, bounded diagnostics and optional WebDriver/BiDi sessions. The CLI
   `test` command handles suite input, selection, recording import and reports.
@@ -231,15 +231,20 @@ Rationale:
 
 The standalone `ghostchrome-mcp` server in stdio mode holds one
 Chrome on the persistent `mcp` profile (`GHOSTCHROME_PROFILE`, or a throwaway
-one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists. Several
-servers serialize cold starts and share Chrome through the profile's
-`DevToolsActivePort`. Keep
-tab cleanup scoped to each server's targets. Confirm their destruction
+one with `GHOSTCHROME_ISOLATED=true`), visible where a display exists.
+`GHOSTCHROME_HEADLESS_SHELL` selects a local executable for isolated
+headless interactive pages only. Keep the scenario pool independent.
+Servers sharing a profile serialize cold starts and join Chrome through
+`DevToolsActivePort`. Keep private attached tab refs in memory and scope
+cleanup to each server's targets. Confirm their destruction
 before handing off to guests (`internal/core/engine/tab_gc.go`). Only the last user can
 quit a dedicated Chrome (`internal/core/engine/profile_share.go` and
 `internal/surface/mcp/server.go`). Keep the MCP snapshot observer limited to
 network metadata. MCP `snapshot` supports optional `compact: true` for inline
-refs and failed requests only. Keep the default and JSONL responses intact.
+refs and failed requests only. `format: "text"` uses the same browser refs.
+`source: "html"` uses `internal/core/engine/html_text.go` before browser
+acquisition. Keep the interactive tab and its refs unchanged on this path.
+Keep the default and JSONL responses intact.
 See `docs/mcp.md` for lifecycle and capture behavior.
 
 On macOS and Linux, `ghostchrome-mcp activate` enables an optional authenticated

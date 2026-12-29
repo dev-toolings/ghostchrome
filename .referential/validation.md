@@ -7,7 +7,10 @@ Frame changes: `go test ./internal/core/engine -run TestFrameExtractionAndInput
 -count=1` checks scoped extraction, closed shadow roots, trusted mouse/keyboard
 input, and ref recovery in same-process, cross-site OOPIF and nested frames.
 It needs Chrome and uses production launcher flags, because Rod's default test
-launcher disables site isolation. `go test -short ./...` skips this browser test.
+launcher disables site isolation. Repeat this test with Chrome Headless Shell
+when changing its launch options. Without `--site-per-process` the shell may
+keep cross-site frames in the main renderer. `go test -short ./...` skips this
+browser test.
 
 For changes to the page identity of a visible Chrome, run
 `GHOSTCHROME_TEST_HEADED=1 go test -count=1 -run TestVisibleChrome ./internal/core/engine`.
@@ -42,8 +45,15 @@ clients, recording import and measured SDK responses. Run
 to exercise actual recording and listener teardown. Check bound refs, target
 metadata reads and tab switching with
 `go test -race -count=1 ./internal/surface/mcp -run 'TestBoundRefs|TestNavigationDiscards|TestSnapshotMetadataBudget'`.
+Check the interactive text format, the HTML path without Chrome and the
+form action budgets with
+`go test -count=1 -v ./internal/core/engine ./internal/surface/mcp -run 'TestSnapshotText|TestInvalidSnapshotFormat|TestHTMLSnapshot|TestReadHTMLText|TestForm(Action|DiffTree)Budget'`.
+Check hover movement, session setup and file chooser events with
+`go test -count=1 -v ./internal/core/engine -run 'TestPointer|TestPreviewSessionBudget|TestFileChooserSurvivesNavigation'`.
+Check shell selection and service configuration with
+`go test -short -count=1 ./cmd/ghostchrome-mcp ./internal/setup -run 'TestHeadlessShellOptions|TestOptionsFromEnvHeadlessDefault|TestActivationServiceFiles'`.
 For changes to AX decoding, run
-`go test -count=1 -v ./internal/core/engine -run 'TestAXProjectionBudget|TestBrowserWorkBudget|TestFrameExtractionAndInput'`.
+`go test -count=1 -v ./internal/core/engine -run 'TestAXProjectionBudget|TestAXFlatteningBudget|TestBrowserWorkBudget|TestFrameExtractionAndInput'`.
 The projection test compares the fields used for extraction against the
 generated CDP types on the same bytes and measures allocations.
 Check the cost of polling with

@@ -5,6 +5,31 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
+### Added
+- MCP snapshots accept `format: "text"` for a smaller interactive tree with
+  inline refs, control state and diagnostics. The default stays JSON.
+- Read HTML text with `source: "html"` and a URL without launching Chrome,
+  running scripts or replacing the current tab and its references.
+- Set `GHOSTCHROME_HEADLESS_SHELL` to a local executable for isolated
+  interactive sessions in the standalone MCP server.
+
+### Changed
+- Reuse pointer stability checks during form edits and observe quiet type
+  and select actions before taking their single accessibility snapshot.
+- Text waits can complete on a DOM mutation between visibility checks.
+- Isolated headless MCP launches favor smaller V8 heaps. Private attached
+  tabs retain action refs in memory without writing the CLI session cache.
+- Flatten accessibility wrappers directly into the output tree and reuse
+  browser session settings across navigations.
+
+### Fixed
+- Request site isolation on headless launches so that Chrome Headless Shell
+  uses separate renderers for cross-site frames.
+- Recheck the target after moving the mouse over a visible control so a
+  button that shifts on hover can be clicked at its new position.
+
 ## [0.12.0] - 2026-12-27
 
 ### Added

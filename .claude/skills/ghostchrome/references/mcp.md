@@ -12,8 +12,19 @@ metadata, console/network observations, and a compact accessibility tree with
 refs. Use a fresh snapshot after navigation, a route transition, a modal, or a
 DOM-changing interaction.
 
-When the connected server advertises `compact` and you only need actionable
-refs and failures, pass `{"compact":true}` to `snapshot`. Read refs inline in
+When the server advertises `format`, prefer `{"format":"text"}` on `snapshot`
+for interactive reading. Pass each inline ref unchanged to actions.
+Keep the default ref diff unless the next call already checks the result.
+In that case, if advertised, `"snapshot":"none"` on `click`, `type` or
+`select` skips the extra tree read. Verify the effect before the next action.
+
+For a separate public HTML read without scripts, cookies, refs or tab
+changes, use `{"url":"https://example.com/","source":"html","format":"text"}`
+only if both fields are advertised. Never send `source` to an older host
+that might ignore it and navigate the active tab.
+
+For structured data on hosts advertising `compact`, pass
+`{"compact":true}` to `snapshot`. Read refs inline in
 `dom.nodes`. Use the default response for the full network list or `dom.refs`.
 On the current page, add `selector` to limit extraction to one subtree.
 
@@ -52,10 +63,9 @@ evidence, not as a replacement for semantic extraction.
 
 ## Device emulation and touch gestures
 
-The server's default context is a desktop tab: a 1920x1080 viewport, a
-`devicePixelRatio` of 1, and `pointer: fine`. A mobile shell, a phone
-breakpoint, or a coarse-pointer media query therefore stays inactive until
-`emulate` installs a device profile.
+The default headless profile uses a 1440 × 900 desktop viewport at scale 1.
+Visible or attached browsers can differ. Check the actual dimensions before
+comparing layouts. Use `emulate` to install a mobile or touch profile.
 
 ```jsonc
 // iPhone 14 Pro Max, by preset
@@ -84,9 +94,9 @@ browser relaunch, because the server replays it whenever it binds a new page.
 An emulation change relayouts the document: take a fresh snapshot before using
 any ref, and reset when the mobile part of the flow is finished.
 
-`swipe` dispatches a real single-finger touch sequence — `touchstart`, a series
-of `touchmove` events, then `touchend` — between two viewport coordinates in
-CSS pixels. Use it for a drawer, a carousel, a bottom sheet, or pull-to-refresh:
+`swipe` dispatches `touchstart`, a series of `touchmove` events and `touchend`
+between two viewport coordinates in CSS pixels. Use it for a drawer, a
+carousel, a bottom sheet, or pull-to-refresh.
 `drag` sends mouse events only, which a touch-only handler never receives.
 
 ```jsonc
@@ -150,6 +160,7 @@ client supports them:
 | `GHOSTCHROME_STEALTH` | Enable anti-fingerprint patches when policy permits. |
 | `GHOSTCHROME_PROFILE` | Persistent profile name, default `mcp`: logins survive restarts. Servers on the same profile share one Chrome, each in a tab of its own. |
 | `GHOSTCHROME_ISOLATED` | `true` for a throwaway profile instead of the persistent one. |
+| `GHOSTCHROME_HEADLESS_SHELL` | Absolute path to an installed Chrome Headless Shell for isolated, headless interactive sessions. Incompatible with a named profile or an attached browser. Older servers may ignore it. |
 | `GHOSTCHROME_TIMEOUT` | Bound individual tool operations. |
 | `GHOSTCHROME_MCP_PREWARM` | Launch the browser at startup instead of on the first tool call. |
 | `GHOSTCHROME_IDLE_TIMEOUT` | Release idle Chrome while retaining the stdio server. |

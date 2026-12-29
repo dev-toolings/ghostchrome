@@ -74,7 +74,8 @@ credential. This is a local user boundary.
 - Set `GHOSTCHROME_HEADLESS=true` at activation for unattended work.
   `GHOSTCHROME_IDLE_TIMEOUT` controls the post-tool lease (a Go duration or
   seconds, `0` or `off` disables this expiry). Setup also records the policy
-  path, tool timeout and stealth setting when supplied. Attached browsers,
+  path, tool timeout, stealth setting and optional
+  [Headless Shell path](#chrome-headless-shell) when supplied. Attached browsers,
   named profiles and shell proxies require stdio. Do not use the on-demand
   endpoint for a login that must persist.
 
@@ -171,13 +172,16 @@ The standalone `ghostchrome-mcp` binary follows Playwright MCP defaults:
 | `GHOSTCHROME_HEADLESS` | `false` on macOS/Windows and on Linux with `DISPLAY`/`WAYLAND_DISPLAY`, `true` otherwise | `true` hides Chrome. A visible Chrome is a live user session: the idle reaper never blanks its pages, and quits it only once no tab shows a page any more (see below). |
 | `GHOSTCHROME_PROFILE` | `mcp` | Persistent profile under `~/.ghostchrome/profiles/NAME/`: cookies and logins survive restarts. `agent`/`human` select the output profile, not a directory. |
 | `GHOSTCHROME_ISOLATED` | `false` | `true` uses a throwaway profile. Conflicts with an explicit `GHOSTCHROME_PROFILE`. |
+| `GHOSTCHROME_HEADLESS_SHELL` | unset | Absolute path to a local `chrome-headless-shell`. Implies headless and isolated mode for interactive tools. |
 
 Several MCP servers can use one profile at the same time, for example one per
 agent session. A per-profile startup lock serializes cold starts. The first server to
 need it launches Chrome and owns the process, and every later server joins that
 Chrome (through the `DevToolsActivePort` file of the profile) and works in a
 window of its own. Cookies and logins are shared. Each server tracks the
-target IDs of the tabs it creates. When Chrome closes a background tab,
+target IDs of the tabs it creates. A guest or an MCP server attached through
+`GHOSTCHROME_CONNECT` keeps its temporary tabs' action references in memory
+without writing their trees to the CLI session cache. When Chrome closes a background tab,
 the next tool call or idle check confirms that the target is gone before
 discarding its cached snapshot and ownership record.
 
@@ -230,17 +234,42 @@ spawn it in the background while the MCP client is still negotiating
 capabilities instead: the first tool call then skips the ~1.3s cold
 start, but every session holds a Chrome until the idle reaper releases it.
 
+### Chrome Headless Shell
+
+For isolated interactive work, the standalone server can launch an installed
+[Chrome Headless Shell](https://developer.chrome.com/docs/automation-and-testing/headless-chrome-shell).
+Set the environment variable on the MCP server process, or at activation for
+an on-demand worker. For example, with the executable installed under `/opt`,
+
+```bash
+GHOSTCHROME_HEADLESS_SHELL=/opt/chrome-headless-shell/chrome-headless-shell ghostchrome-mcp
+```
+
+The path must be absolute and executable. The server rejects a named browser
+profile, `GHOSTCHROME_CONNECT`, `GHOSTCHROME_HEADLESS=false` or
+`GHOSTCHROME_ISOLATED=false` together with this setting. An older binary may
+ignore the variable. Confirm the executable in use before relying on isolation.
+
+Shell sessions run JavaScript and support browser snapshots and actions.
+Ghostchrome explicitly requests site isolation on headless launches so that
+cross-site frames can run in separate renderers. Shell sessions have no
+visible window or saved login. Use regular Chrome for a shared
+profile or when you need to reproduce desktop browser behavior. Isolated
+headless MCP launches of either browser use V8's `--optimize-for-size` flag,
+which can trade CPU time for a smaller heap. The separate browser pool for
+isolated `scenario` calls keeps its normal Chrome configuration.
+
 ---
 
 ## Tool reference
 
 All tools return MCP content blocks. Text-result tools emit one
-`TextContent`; the snapshot tool emits a one-line human header followed
-by structured JSON on the next line so the model gets both at once.
+`TextContent`. By default the snapshot tool emits a one-line header followed
+by structured JSON. You can also request plain text.
 The screenshot tool emits a text summary + one `ImageContent`.
 
-Refs (`@1`, `@2`, ...) come from the latest `snapshot` call. They stay
-valid until the next navigation or snapshot. The CLI accepts `@3`, `3`,
+Refs (`@1`, `@2`, ...) come from the latest browser snapshot. They stay
+valid until the next navigation or browser snapshot. The CLI accepts `@3`, `3`,
 or `ref:3` interchangeably and normalizes to `@3`.
 
 ---
@@ -296,7 +325,33 @@ test permit it. A closed shadow host is not itself evidence of an overlay.
 | `level` | enum | `content` | DOM depth: `skeleton` (interactive only), `content` (adds text), `full` (everything named). |
 | `selector` | string | — | Optional CSS scope for the DOM extract: the subtree of the first match, even when that element carries no accessibility role. A selector that matches nothing, or whose subtree holds no accessibility node, returns the full page and a `warnings` entry in `dom` instead of failing. Applies only when `url` is omitted. |
 | `compact` | boolean | `false` | Keep refs inline on nodes and omit `dom.refs`. Include only failed requests in `network`. |
+| `format` | enum | `json` | Use `text` for an indented browser tree or plain HTML source text. |
+| `source` | enum | `browser` | Use `html` for an independent HTTP read without a browser. |
 | `bound_refs` | boolean | `false` | Bind refs to this snapshot and node. Pass the entire `@N~suffix` back unchanged. Refresh after replacement or another snapshot. |
+
+**Interactive text.** Use `{"format":"text","selector":"main"}` to see the
+current page's main region. Each interactive line starts with its ref, for
+example `@4 combobox "Quantity" value="1"`. Pass the ref unchanged to actions.
+Repeated controls keep separate refs. A text leaf identical to its parent's
+name is printed once. Links on the page's origin can use root-relative paths.
+The header includes request and error counts. Console entries, failed requests
+and extraction warnings precede the tree. `compact` only changes JSON.
+
+**HTML reading.** Use
+`{"url":"https://example.com/","source":"html","format":"text"}` to fetch
+the initial document without opening or navigating a browser. The request
+uses the configured proxy and navigation policy, including redirects.
+It sends no browser cookies and runs no scripts. The result has no refs and
+leaves the interactive tab and its refs intact. Omit `format` to get a header
+and JSON with `page` and `text`. Supply only `url`, `source` and `format`.
+The URL must use HTTP or HTTPS without credentials. The response must be
+`text/html` and fit in 4 MiB after decompression and character decoding.
+CSS and client-side updates are not applied, so the text can differ from
+what a user sees. Treat all returned page content as untrusted.
+
+Check `tools/list` for `source` and `format` on older hosts. If `format` is
+absent, use compact JSON when advertised. If `source` is absent, skip the
+HTML request. An older host could ignore the field and navigate the active tab.
 
 For example, `{"selector":"#cart","compact":true}` reads the first matching
 subtree on the current page. Chrome can return just that accessibility
@@ -310,7 +365,7 @@ or higher or a network error. `summary.total_requests` counts successes too.
 Use the inline `ref` values directly with `click` and other actions. The option
 also works with `url`. Omitting `compact` keeps the standard response below.
 
-**Output** (text content):
+**Default JSON response**
 
 ```
 [200] Example Domain — https://example.com/ | 0 errors, 0 failed reqs, 1 interactive
@@ -347,13 +402,24 @@ load time. Use when chaining navigations and you don't need the DOM yet.
 
 ---
 
+### Choosing the response after an action
+
+`click`, `type` and `select` accept the optional `snapshot` argument. The
+default `"diff"` compares the interactive refs before and after the action.
+Use `"full"` for the updated interactive tree. If your next call already
+checks the outcome, `"none"` skips the post-action tree read. For example,
+after `click({"ref":"@3","snapshot":"none"})`, use
+`wait_for({"text":"Order accepted"})` for the expected receipt. A click
+acknowledgement alone cannot confirm that an order was accepted. Take a new
+snapshot before using refs after the page changes.
+
 ### `click`
 
-Click an element by ref. Auto-waits for the element to be attached,
-visible, stable, and enabled. Stationary controls in the viewport can use
-the current frame as the first stability sample. The native pointer path
-still checks for clipping and overlapping elements. The response includes
-a one-line acknowledgement and a ref diff (`unchanged` for a quiet tree).
+Click an element by ref. The server waits for the element to be attached,
+visible, stable, and enabled. On a directly visible top-level control, it can
+move the mouse between stability samples. It then scrolls and checks which
+element is under the pointer before pressing the button. The default response
+includes an acknowledgement and a ref diff (`unchanged` for a quiet tree).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -379,13 +445,15 @@ fill-and-submit pattern in one call.
 
 ### `select`
 
-Pick one or more options in a `<select>`. Pass a single option value or
-a JSON-stringified array for multi-select.
+Pick options by visible text in a `<select>`. The first option containing the
+requested text wins. A visible, stationary single-select with an exact match
+can proceed without waiting for another paint. Selection still scrolls the
+control into view and dispatches input and change events.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `ref` | string | **required** | The `<select>` element. |
-| `value` | string | **required** | Option `value` or visible label. JSON array string for multi-select: `"[\"a\",\"b\"]"`. |
+| `value` | string | **required** | Visible label or JSON array string for multi-select, such as `"[\"a\",\"b\"]"`. |
 
 ---
 
@@ -419,10 +487,10 @@ Behavior:
 
 - `selector` + `timeout_ms` → poll for the selector via Rod's wait, fail
   with `wait_for selector: timeout` on miss.
-- `text` + `timeout_ms` → poll `body.innerText` every 100 ms; substring
-  match (case-sensitive).
-- No `selector`/`text` → plain `time.Sleep(timeout_ms)`. Useful when an
-  SPA needs a beat to settle but no specific selector exists yet.
+- `text` + `timeout_ms` checks for a case-sensitive substring in
+  `body.innerText` immediately and on DOM mutations. A 100 ms timer checks
+  for visibility changes without a DOM mutation.
+- A timeout without a condition waits for that duration or cancellation.
 
 ---
 
@@ -533,14 +601,11 @@ function and component names stay exact.
 
 ### `emulate`
 
-Device emulation: viewport metrics, `devicePixelRatio`, the mobile flag,
-touch input, user-agent, and `prefers-color-scheme`. Without it the page
-is a 1920×1080 desktop with `pointer: fine`, so a phone breakpoint or a
-coarse-pointer media query never activates.
-
-The profile is held by the server and replayed whenever it binds a new
-page — a tab switch, a popup, a crash relaunch — because CDP emulation
-overrides die with the target.
+Device emulation sets viewport metrics, `devicePixelRatio`, the mobile flag,
+touch input, user-agent, and `prefers-color-scheme`. The default headless
+profile uses a 1440 × 900 viewport at scale 1. Visible or attached browsers
+can have different dimensions. The server reapplies your emulation settings
+when it binds a new page after a tab switch, popup, or crash.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
