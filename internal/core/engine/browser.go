@@ -232,6 +232,12 @@ func NewLauncher(opts LauncherOpts) *launcher.Launcher {
 		Set("disable-features", "TranslateUI").
 		Set("enable-features", "NetworkService")
 
+	// Headless Shell can keep cross-site frames in the main renderer even
+	// after Rod's opt-out is removed. Require the same isolation as Chrome.
+	if opts.Headless && !opts.Invisible {
+		l = l.Set("site-per-process")
+	}
+
 	if opts.ExecutablePath != "" {
 		l = l.Bin(opts.ExecutablePath)
 	} else if os.Getenv("GHOSTCHROME_BUNDLED_CHROME") == "" {
@@ -388,6 +394,10 @@ type BrowserOpts struct {
 	// left untouched. Ignored in auto-launch mode.
 	AttachFresh bool
 
+	// PrivateTabState keeps the state of AttachFresh tabs local to this
+	// browser handle. A long-lived MCP server owns and closes these tabs.
+	PrivateTabState bool
+
 	// SharedProfile identifies the MCP launcher whose Chrome may have guests.
 	SharedProfile bool
 
@@ -461,13 +471,17 @@ func NewBrowserWith(opts BrowserOpts) (*Browser, error) {
 	var statePath string
 	if connectURL != "" {
 		var err error
-		statePath, err = sessionStatePath(connectURL)
-		if err != nil {
-			return nil, err
-		}
-		state, err = loadSessionState(statePath)
-		if err != nil {
-			return nil, err
+		if opts.AttachFresh && opts.PrivateTabState {
+			state = &sessionState{inMemory: true, Snapshots: make(map[string]PageSnapshot)}
+		} else {
+			statePath, err = sessionStatePath(connectURL)
+			if err != nil {
+				return nil, err
+			}
+			state, err = loadSessionState(statePath)
+			if err != nil {
+				return nil, err
+			}
 		}
 		b, disconnect, err = connectRodBrowser(connectURL, timeout, opts.CDPTimeoutMS, opts.CDPHeaders)
 		if err != nil {
@@ -1081,7 +1095,13 @@ func (b *Browser) saveSnapshot(page *rod.Page, snapshot *PageSnapshot) error {
 	if !b.connected || b.state == nil {
 		return nil
 	}
-	b.state.Snapshots[snapshot.TargetID] = *snapshot
+	stored := *snapshot
+	if b.state.inMemory {
+		// Private MCP tabs only resolve refs. The full tree belongs to the
+		// call producing it, including a mutation returning a full snapshot.
+		stored.CachedExtraction = nil
+	}
+	b.state.Snapshots[snapshot.TargetID] = stored
 	b.state.CurrentTargetID = snapshot.TargetID
 	// MCP snapshots use a request clone. Keep the durable handle for this tab.
 	if b.page == nil || b.page.TargetID != page.TargetID {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,19 +21,33 @@ import (
 // arguments, page contents, or response bodies.
 type measuredCDP struct {
 	*cdp.Client
-	axEnables                       atomic.Int32
-	full, scoped, fullDOM, releases atomic.Int32
-	rejectQuery, loseMouseUp        atomic.Bool
-	cancelOnArm                     atomic.Pointer[func()]
-	resolved                        atomic.Int32
-	liveNodes                       sync.Map
-	measureLookup                   atomic.Bool
-	lookupCalls                     atomic.Int32
-	lookupObjects                   sync.Map
+	axEnables                               atomic.Int32
+	pageEnables, logEnables, chooserEnables atomic.Int32
+	full, scoped, fullDOM, releases         atomic.Int32
+	rejectQuery, loseMouseUp                atomic.Bool
+	cancelOnArm                             atomic.Pointer[func()]
+	resolved                                atomic.Int32
+	quads, scrolls, frameWaits              atomic.Int32
+	liveNodes                               sync.Map
+	measureLookup                           atomic.Bool
+	lookupCalls                             atomic.Int32
+	lookupObjects                           sync.Map
 }
 
 func (c *measuredCDP) Call(ctx context.Context, session, method string, params any) ([]byte, error) {
 	switch r := params.(type) {
+	case proto.PageEnable, *proto.PageEnable:
+		c.pageEnables.Add(1)
+	case proto.LogEnable, *proto.LogEnable:
+		c.logEnables.Add(1)
+	case proto.PageSetInterceptFileChooserDialog:
+		if r.Enabled {
+			c.chooserEnables.Add(1)
+		}
+	case proto.DOMGetContentQuads:
+		c.quads.Add(1)
+	case proto.DOMScrollIntoViewIfNeeded:
+		c.scrolls.Add(1)
 	case proto.AccessibilityEnable:
 		c.axEnables.Add(1)
 	case proto.DOMResolveNode:
@@ -65,6 +80,9 @@ func (c *measuredCDP) Call(ctx context.Context, session, method string, params a
 		}
 		return data, err
 	case proto.RuntimeCallFunctionOn:
+		if strings.Contains(r.FunctionDeclaration, "requestAnimationFrame") {
+			c.frameWaits.Add(1)
+		}
 		if c.measureLookup.Load() {
 			c.lookupCalls.Add(1)
 			body, err := c.Client.Call(ctx, session, method, params)
@@ -141,6 +159,88 @@ func measuredPage(t *testing.T) (*rod.Page, *measuredCDP) {
 	return page, client
 }
 
+func TestPreviewSessionBudget(t *testing.T) {
+	page, c := measuredPage(t)
+	preview := func(title string) {
+		t.Helper()
+		url := dataURL("<title>" + title + "</title><input type=file>")
+		pv, err := Preview(page, url, "load", LevelContent, nil, false)
+		if err != nil || pv.PageInfo.Title != title {
+			t.Fatalf("preview %s: %v", title, err)
+		}
+	}
+	preview("first")
+	counts := func() [3]int32 {
+		return [3]int32{c.pageEnables.Load(), c.logEnables.Load(), c.chooserEnables.Load()}
+	}
+	initial := counts()
+	preview("second")
+	if got := counts(); got != initial {
+		t.Errorf("repeated Page, Log or file chooser setup: %v -> %v", initial, got)
+	}
+	p := page.Timeout(3 * time.Second)
+	defer p.CancelTimeout()
+	var event proto.PageFileChooserOpened
+	wait := p.WaitEvent(&event)
+	if _, err := p.Evaluate(rod.Eval(`() => document.querySelector('input').click()`).ByUser()); err != nil {
+		t.Fatal(err)
+	}
+	wait()
+	if event.Mode == "" {
+		t.Fatal("file chooser interception lost on navigation")
+	}
+	if err := (proto.PageSetInterceptFileChooserDialog{Enabled: false}).Call(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := (proto.LogDisable{}).Call(page); err != nil {
+		t.Fatal(err)
+	}
+	preview("third")
+	if c.chooserEnables.Load() != initial[2]+1 || c.logEnables.Load() != initial[1]+1 {
+		t.Errorf("disabled domains not restored: %v -> %v", initial, counts())
+	}
+}
+
+func TestFormActionBudget(t *testing.T) {
+	page, c := measuredPage(t)
+	page.MustSetDocumentContent(`<!doctype html>
+		<input aria-label="Code" value="old">
+		<select aria-label="Size"><option>Small</option><option>Large</option></select>
+		<script>
+			window.changes = [];
+			document.addEventListener('change', e => changes.push(e.target.value));
+		</script>`)
+	initial, err := Extract(page, LevelSkeleton, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := BuildSnapshot(page, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.quads.Store(0)
+	c.scrolls.Store(0)
+	if err := TypeRef(page, "@1", "new", snap); err != nil {
+		t.Fatal(err)
+	}
+	if quads, scrolls := c.quads.Swap(0), c.scrolls.Swap(0); quads != 1 || scrolls != 1 {
+		t.Errorf("type: quads=%d scrolls=%d, want one native hit test and scroll", quads, scrolls)
+	}
+	c.frameWaits.Store(0)
+	if err := SelectOption(page, "@2", []string{"Large"}, snap); err != nil {
+		t.Fatal(err)
+	}
+	if quads, scrolls := c.quads.Load(), c.scrolls.Load(); quads != 0 || scrolls != 1 {
+		t.Errorf("select: quads=%d scrolls=%d, want only one native scroll", quads, scrolls)
+	}
+	if n := c.frameWaits.Load(); n != 0 {
+		t.Errorf("select: %d frame waits for an already available option", n)
+	}
+	if got := page.MustEval(`() => changes.join(',')`).Str(); got != "new,Large" {
+		t.Fatalf("unexpected change events: %q", got)
+	}
+}
+
 func TestAXProjectionBudget(t *testing.T) {
 	page, _ := measuredPage(t)
 	page.MustSetDocumentContent(`<!doctype html><title>Fixture</title>
@@ -192,6 +292,40 @@ func TestAXProjectionBudget(t *testing.T) {
 	t.Logf("%d AX nodes, full allocations %.0f, extraction allocations %.0f", len(full.Nodes), all, used)
 	if used > all*0.7 {
 		t.Error("extraction should save at least 30% of full AX decoding allocations")
+	}
+}
+
+func TestAXFlatteningBudget(t *testing.T) {
+	// Each row contributes one text node through two filtered wrappers.
+	// Allocations should grow with the output slice, not with every row.
+	const rows = 128
+	root := &extractAXNode{NodeID: "root", Role: extractAXValue{"generic"}}
+	nodes := []*extractAXNode{root}
+	for i := range rows {
+		name := strconv.Itoa(i)
+		wrapper := proto.AccessibilityAXNodeID("row-" + name)
+		label := proto.AccessibilityAXNodeID(name)
+		root.ChildIDs = append(root.ChildIDs, wrapper)
+		nodes = append(nodes,
+			&extractAXNode{NodeID: wrapper, ParentID: "root", Ignored: true, ChildIDs: []proto.AccessibilityAXNodeID{label}},
+			&extractAXNode{NodeID: label, ParentID: wrapper, Role: extractAXValue{"StaticText"}, Name: extractAXValue{name}},
+		)
+	}
+	var result *ExtractionResult
+	allocs := testing.AllocsPerRun(10, func() {
+		result = extractNodes(nil, LevelContent, nodes, nil)
+	})
+	if len(result.Nodes) != rows || result.Stats.FilteredNodes != rows || result.Stats.TotalNodes != len(nodes) {
+		t.Fatalf("lost rows: %+v", result.Stats)
+	}
+	for i, node := range result.Nodes {
+		if node.Name != strconv.Itoa(i) || node.Role != "StaticText" {
+			t.Fatalf("row %d: %+v", i, node)
+		}
+	}
+	t.Logf("%d flattened rows: %.0f allocations", rows, allocs)
+	if allocs >= rows/2 {
+		t.Error("flattening allocated temporary slices per row")
 	}
 }
 
@@ -357,6 +491,13 @@ func TestSelectorPollBudget(t *testing.T) {
 		}
 	}
 	c.checkLookups(t, page, 20)
+	page.MustEval(`() => { setTimeout(() => document.querySelector("button").textContent = "Saved", 30) }`)
+	c.lookupCalls.Store(0)
+	c.measureLookup.Store(true)
+	if err := WaitForText(page, "Saved", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c.checkLookups(t, page, 1)
 	// A negative probe cannot consume the deadline of other conditions.
 	p := page.Timeout(time.Second)
 	defer p.CancelTimeout()

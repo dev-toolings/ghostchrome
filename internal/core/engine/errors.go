@@ -72,7 +72,7 @@ func NewErrorCollector(page *rod.Page) *ErrorCollector {
 	// channel (CORS, CSP, network ERR_*, deprecation) that Runtime does NOT
 	// surface. Runtime is auto-enabled by Rod's EachEvent via reflection
 	// (browser.go:367-371) when we subscribe to Runtime.* events.
-	_ = (proto.LogEnable{}).Call(page)
+	page.EnableDomain(proto.LogEnable{})
 
 	// CRITICAL: page.EachEvent returns the dispatch loop, not a detach
 	// callback. The handlers fire only while that loop is actively draining

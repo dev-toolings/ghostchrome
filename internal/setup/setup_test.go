@@ -172,6 +172,49 @@ func TestSetupMCPWritesAllClientRegistrationsAndSwitches(t *testing.T) {
 	}
 }
 
+func TestSetupMCPReinstallPreservesClientSettings(t *testing.T) {
+	home, source := setupTestEnvironment(t)
+	clients := []string{"claude", "codex", "grok"}
+	if _, err := Install(setupModeMCP, clients, false); err != nil {
+		t.Fatal(err)
+	}
+	paths := PathsForHome(home)
+	claude, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"ghostchrome": map[string]any{
+			"type": "stdio", "command": paths.MCP, "args": []string{},
+			"env": map[string]string{"GHOSTCHROME_TIMEOUT": "45"},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex := tomlMCPBlock(paths.MCP) + "\n[mcp_servers.ghostchrome.tools.navigate]\napproval_mode = \"approve\"\n"
+	want := map[string][]byte{
+		paths.ClaudeConfig: claude,
+		paths.CodexConfig:  []byte(codex),
+		source:             []byte("updated server"),
+	}
+	for path, data := range want {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(paths.GrokConfig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(setupModeMCP, clients, false); err != nil {
+		t.Fatal(err)
+	}
+	want[paths.MCP] = want[source]
+	delete(want, source)
+	want[paths.GrokConfig] = []byte(tomlMCPBlock(paths.MCP))
+	for path, data := range want {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("unexpected file after MCP reinstall: %s, err=%v", path, err)
+		}
+	}
+}
+
 func TestSetupSwitchPreservesChangedMCPRegistration(t *testing.T) {
 	home, _ := setupTestEnvironment(t)
 	clients := []string{"claude"}

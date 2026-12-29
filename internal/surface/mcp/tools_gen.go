@@ -123,12 +123,14 @@ func toolDefs() []toolDef {
 		), (*Server).handleSelect},
 
 		{mcpgo.NewTool("snapshot",
-			mcpgo.WithDescription("All-in-one page report: status, console+network errors, compact DOM with refs (@1, @2, ...). If `url` is given, navigate first; otherwise snapshot the current page. This is the canonical first call when an agent visits or revisits a page. Refs from this snapshot stay valid until the next snapshot or navigate."),
-			mcpgo.WithString("url", mcpgo.Description("Absolute URL to navigate to before snapshotting (optional — omit to snapshot the current page)")),
+			mcpgo.WithDescription("Inspect the current page or navigate to url first. Browser snapshots include errors and actionable refs until the next snapshot or navigation. For static reading only, use source=html."),
+			mcpgo.WithString("url", mcpgo.Description("Absolute URL. Omit for the current browser page.")),
 			mcpgo.WithString("wait", mcpgo.Description("Wait strategy when navigating: domcontentloaded (default), load, stable, idle, none"), mcpgo.Enum("domcontentloaded", "load", "stable", "idle", "none"), mcpgo.DefaultString("domcontentloaded")),
-			mcpgo.WithString("level", mcpgo.Description("DOM extraction depth: skeleton (interactive only, smallest), content (default — adds text), full (everything named)"), mcpgo.Enum("skeleton", "content", "full"), mcpgo.DefaultString("content")),
-			mcpgo.WithString("selector", mcpgo.Description("Optional CSS selector scoping the DOM extraction to the subtree of its first match. The whole subtree is returned even when the element itself carries no role (a Next.js root, a Tailwind wrapper). A selector that matches nothing, or whose subtree holds no accessibility node, returns the full page plus a warning instead of failing. Only applies when url is omitted: with url, the snapshot always covers the whole page.")),
+			mcpgo.WithString("level", mcpgo.Description("Browser tree: interactive only, with text, or everything named."), mcpgo.Enum("skeleton", "content", "full"), mcpgo.DefaultString("content")),
+			mcpgo.WithString("selector", mcpgo.Description("Without url, scope to the first CSS match including descendants. Missing or empty scope returns the full page with a warning.")),
 			mcpgo.WithBoolean("compact", mcpgo.Description("Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests."), mcpgo.DefaultBool(false)),
+			mcpgo.WithString("format", mcpgo.Description("Use text for fewer tokens with inline refs, diagnostics and failed requests. compact only affects JSON."), mcpgo.Enum("json", "text"), mcpgo.DefaultString("json")),
+			mcpgo.WithString("source", mcpgo.Description("html reads a URL by HTTP GET without scripts, browser cookies, refs or tab changes. Use only url and format with html."), mcpgo.Enum("browser", "html"), mcpgo.DefaultString("browser")),
 			mcpgo.WithBoolean("bound_refs", mcpgo.Description("Return refs bound to this snapshot and DOM node. Pass them back unchanged. Refresh after replacement."), mcpgo.DefaultBool(false)),
 		), (*Server).handleSnapshot},
 

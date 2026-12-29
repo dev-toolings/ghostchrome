@@ -94,7 +94,7 @@ func waitDOMContentLoaded(page *rod.Page) error {
 	return nil
 }
 
-// WaitForText polls until visible body text contains needle.
+// WaitForText wakes on DOM updates and also samples CSS-only changes.
 func WaitForText(page *rod.Page, needle string, timeout time.Duration) error {
 	if page == nil {
 		return fmt.Errorf("page is nil")
@@ -108,22 +108,41 @@ func WaitForText(page *rod.Page, needle string, timeout time.Duration) error {
 	}
 	p := page.Timeout(timeout)
 	defer p.CancelTimeout()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
 	for {
-		// Check in the renderer. Only the boolean crosses CDP, never a body
-		// handle or the entire visible text of the document.
-		result, err := p.Eval(`s => !!document.body?.innerText?.includes(s)`, needle)
-		if err == nil && result.Value.Bool() {
-			return nil
+		// Return only a boolean. Bound each observer even if cancellation
+		// prevents the client from collecting the result. The timer also
+		// checks visibility changes that produce no mutation.
+		result, err := p.Eval(`s => {
+			const matches = () => !!document.body?.innerText?.includes(s);
+			if (matches()) return true;
+			return new Promise(resolve => {
+				const finish = found => {
+					observer.disconnect();
+					clearTimeout(timer);
+					resolve(found);
+				};
+				const observer = new MutationObserver(() => {
+					if (matches()) finish(true);
+				});
+				const timer = setTimeout(() => finish(matches()), 100);
+				observer.observe(document, {subtree:true, childList:true, characterData:true, attributes:true});
+			});
+		}`, needle)
+		if err == nil {
+			if result.Value.Bool() {
+				return nil
+			}
+			continue
 		}
+		// A navigation can destroy the execution context. Avoid spinning
+		// on errors while Chrome installs its replacement.
 		select {
 		case <-p.GetContext().Done():
 			if err := page.GetContext().Err(); err != nil {
 				return err
 			}
 			return fmt.Errorf("wait for text %q timed out after %s", needle, timeout)
-		case <-tick.C:
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }

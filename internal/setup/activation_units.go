@@ -21,7 +21,10 @@ import (
 // Do not copy the launching shell or client credentials into service files.
 func activationEnv(home string) []string {
 	env := []string{"HOME=" + home}
-	for _, name := range []string{"PATH", "TMPDIR", "GHOSTCHROME_HEADLESS", "GHOSTCHROME_IDLE_TIMEOUT", "GHOSTCHROME_POLICY", "GHOSTCHROME_TIMEOUT", "GHOSTCHROME_STEALTH"} {
+	for _, name := range []string{
+		"PATH", "TMPDIR", "GHOSTCHROME_HEADLESS", "GHOSTCHROME_HEADLESS_SHELL",
+		"GHOSTCHROME_IDLE_TIMEOUT", "GHOSTCHROME_POLICY", "GHOSTCHROME_TIMEOUT", "GHOSTCHROME_STEALTH",
+	} {
 		if value := os.Getenv(name); value != "" {
 			env = append(env, name+"="+value)
 		}

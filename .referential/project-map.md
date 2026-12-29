@@ -53,8 +53,9 @@ The main `internal/core/engine/` split is:
   references to a snapshot and backend node.
 - Frames: `internal/core/engine/frames.go`, shared discovery through closed shadow
   roots and CDP session routing for same-process and out-of-process frames.
-- Interaction: `internal/core/engine/interactor.go`, drag, drop, touch, human mode;
-  clipboard and raw mouse live in `internal/core/interact/`.
+- Interaction: `internal/core/engine/interactor.go` handles form edits and
+  selection. `pointer_target.go` samples stability and checks the target before
+  mouse down. Clipboard and raw mouse live in `internal/core/interact/`.
 - Observation: `internal/core/engine/errors.go`, `internal/core/engine/observer.go`, network tracker,
   capture, intercept; HAR and traces live in `internal/core/artifact/`.
 - Page reports: `internal/core/engine/preview.go`, perf, screenshots, PDF;
@@ -63,6 +64,10 @@ The main `internal/core/engine/` split is:
   `internal/core/engine/stealth.go`, `internal/core/antibot/`.
 - Protocol surfaces: `internal/surface/cli/`, `internal/surface/mcp/`,
   `internal/surface/ai/`, orchestrated through `internal/runtime/`.
+- Standalone MCP resolves the optional Headless Shell path in
+  `cmd/ghostchrome-mcp/main.go`. `internal/surface/mcp/server.go` selects
+  interactive launch settings. The runtime keeps action refs without the
+  extraction tree. Private attached tabs use in-memory state in `browser.go`.
 - On-demand MCP uses `internal/setup/activation.go` for installation,
   `internal/core/activation/` for sockets and diagnostics, and
   `internal/surface/mcp/demand.go` for per-session ownership.
@@ -98,7 +103,10 @@ Intentional divergences exist. Do not treat them as drift without checking the
 catalog comments:
 
 - `snapshot` is MCP-only because it bundles navigate, extract, and errors.
-  `internal/surface/mcp/tools.go` renders its optional compact response.
+  `internal/surface/mcp/tools.go` renders compact JSON. The text tree in
+  `internal/surface/mcp/snapshot_text.go` uses the same browser refs.
+  The opt-in HTML read uses `internal/core/engine/html_text.go` independently
+  of browser state.
   `internal/core/engine/preview.go` projects the active observer history once.
 - `done` is AI-only and has no CDP side effect.
 - `wait_for` is MCP-only, while JSONL uses `wait`.

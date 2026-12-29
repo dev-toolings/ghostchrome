@@ -45,10 +45,10 @@ One command. ~50 ms warm. ~2,000 tokens. Refs (`@1`, `@2`) you can click and typ
 LLM-driven browser automation has a context-budget problem: browser schemas,
 snapshots, and repeated command output compete with the code and reasoning an
 agent actually needs. ghostchrome keeps the CLI path direct and compact, with a
-filtered accessibility tree and a single static Go binary. The MCP surface is
-deliberately small too, although its current structured snapshot is richer:and
-larger:than Playwright MCP's file-backed YAML snapshot. The benchmark below
-reports both results instead of collapsing unlike surfaces into one headline.
+filtered accessibility tree and a single static Go binary. The MCP
+[snapshot tool](docs/mcp.md#snapshot) can return structured JSON or a text
+tree with actionable refs. For pages that need no JavaScript, it can also
+read the HTML without starting a browser.
 
 **Designed for AI agents** that drive a browser via Claude Code, the Anthropic Agent SDK, Aider, Cursor, OpenAI's Agents SDK, or any custom loop. Use it as a **Playwright alternative for headless Chrome web scraping**, as a **CDP CLI** for ops automation, or as the browsing tool behind a custom agent. No JSON-RPC overhead, no Node runtime, no `npm install`. Just `ghostchrome <command> <url>` and read the output.
 
@@ -103,11 +103,9 @@ to equal `3`.
 | MCP | ghostchrome | 7/7 | 3 | 11,770 B | 408 ms |
 | MCP | Playwright | 7/7 | 4 | 6,542 B | 634 ms |
 
-The honest takeaway: **ghostchrome CLI is both smaller and faster in this
-agent loop**. ghostchrome MCP is faster and has much smaller tool schemas, but
-its current snapshot payload is larger because it serializes both `dom.nodes`
-and a separate `dom.refs` map. That duplication is now a measured optimization
-target, not a hidden caveat.
+In this August 2026 run, the default MCP response included both `dom.nodes`
+and `dom.refs`. The table predates compact JSON and text snapshots. It does
+not measure those modes.
 
 Full protocol, per-site medians, limitations, and reproduction details:
 [`tools/benchmark/results-real-2026-08-25.md`](tools/benchmark/results-real-2026-08-25.md).
@@ -169,6 +167,10 @@ The installer writes the selected binary under `~/.ghostchrome/bin`, verifies
 the release checksum and installs the shared skill for each selected client.
 It refuses to overwrite the opposite runtime; switch explicitly with
 `ghostchrome setup switch --to cli|mcp --yes`.
+
+Reinstalling with `ghostchrome setup --mode mcp` at the same binary path
+preserves managed client settings and tool approvals. For a socket-activated
+server, follow the [on-demand reinstall steps](docs/mcp.md#diagnostics-and-removal).
 
 Verify the selected runtime:
 
@@ -441,8 +443,20 @@ codex mcp list
 
 ### MCP tool surface
 
-The [MCP reference](docs/mcp.md#tool-reference) covers the tool surface. For a smaller
-response, pass `{"compact":true}` to `snapshot`. Read each `@N` ref directly in
+For lower memory use in a temporary interactive session, set
+`GHOSTCHROME_HEADLESS_SHELL` to the absolute path of an installed
+`chrome-headless-shell` in the standalone server's environment. This launches
+a headless browser with a fresh profile. Leave it unset for normal Chrome and
+saved logins. See [browser selection](docs/mcp.md#chrome-headless-shell).
+
+The [MCP reference](docs/mcp.md#snapshot) covers the available snapshot modes.
+Use `{"format":"text"}` for an interactive tree with inline refs and failed
+requests. For a public page where only the original HTML text matters,
+`{"url":"https://example.com/","source":"html","format":"text"}` makes a
+separate HTTP request without JavaScript, cookies or changes to the current
+tab. Check that the server advertises these options before using them.
+
+For smaller JSON, pass `{"compact":true}` to `snapshot`. Read each `@N` ref directly in
 `dom.nodes`. The summary still counts every request, while `network` lists only
 failures. Omit `compact` for the full request list and separate `dom.refs` map.
 To inspect one part of the current page, add a CSS selector such as

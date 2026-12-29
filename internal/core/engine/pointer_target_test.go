@@ -13,11 +13,12 @@ import (
 // pointerTargetDocument holds the two shapes that tell rod's hit test and
 // ghostchrome's apart: a card whose hover layer is an ::after pseudo-element
 // (covered for rod, clickable for a user) and a button under a real overlay
-// (covered for both).
+// (covered for both). Keep the card away from (0, 0), where Headless Shell
+// can fire mouseenter at load before the test dispatches any pointer input.
 const pointerTargetDocument = `<!doctype html>
 <style>
   body { margin: 0 }
-  #card { position: relative; width: 300px; height: 60px }
+  #card { position: relative; margin-left: 20px; width: 300px; height: 60px }
   #card::after { content: ''; position: absolute; inset: 0; background: rgba(0, 0, 0, .05) }
   #veiled { position: absolute; left: 0; top: 100px; width: 300px; height: 60px }
   #veil { position: fixed; left: 0; top: 90px; width: 320px; height: 80px; z-index: 5 }
@@ -213,5 +214,28 @@ func TestPointerStabilityAndClipping(t *testing.T) {
 	}
 	if got := pointerLog(t, page); got != "true" {
 		t.Fatalf("click inside scroller = %q, want one trusted click", got)
+	}
+}
+
+func TestPointerClickRechecksAfterHover(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	_, page := newIsolatedPage(t)
+	page.MustSetDocumentContent(`<!doctype html>
+		<style>button {position:absolute; left:20px; top:24px; width:140px; height:40px}</style>
+		<button id="other">Other</button>
+		<button id="target" onmouseenter="this.style.left='220px'">Target</button>
+		<script>
+			window.log = [];
+			document.addEventListener('click', e => log.push(e.target.id + ':' + e.isTrusted));
+		</script>`)
+	el := page.MustElement("#target")
+	defer ReleaseElement(el)
+	if err := ClickElement(page, el); err != nil {
+		t.Fatal(err)
+	}
+	if got := pointerLog(t, page); got != "target:true" {
+		t.Fatalf("click after hover = %q, want target:true", got)
 	}
 }

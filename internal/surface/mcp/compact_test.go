@@ -16,13 +16,51 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
-type snapshotInfoCount struct{ calls atomic.Int32 }
+type snapshotInfoCount struct{ calls, trees atomic.Int32 }
 
 func (counter *snapshotInfoCount) Println(args ...any) {
 	for _, arg := range args {
 		if request, ok := arg.(*cdp.Request); ok && request.Method == "Target.getTargetInfo" {
 			counter.calls.Add(1)
 		}
+		if request, ok := arg.(*cdp.Request); ok && request.Method == "Accessibility.getFullAXTree" {
+			counter.trees.Add(1)
+		}
+	}
+}
+
+func TestFormDiffTreeBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Chrome")
+	}
+	old := defaults.CDP
+	defer func() { defaults.CDP = old }()
+	counter := &snapshotInfoCount{}
+	defaults.CDP = counter
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `<!doctype html><input aria-label="Code"><select aria-label="Size">
+		<option>Small</option><option>Large</option></select>`)
+	}))
+	defer site.Close()
+	s := New(Options{Headless: true})
+	defer s.Close()
+	failed, text := callTool(t, s.handleSnapshot, map[string]any{"url": site.URL, "compact": true})
+	if failed {
+		t.Fatal(text)
+	}
+	input, size := refNamed(t, text, "Code"), refNamed(t, text, "Size")
+	counter.trees.Store(0)
+	if failed, text := callTool(t, s.handleType, map[string]any{"ref": input, "text": "ABC"}); failed {
+		t.Fatal(text)
+	}
+	if n := counter.trees.Swap(0); n != 1 {
+		t.Errorf("type AX reads: %d, want one", n)
+	}
+	if failed, text := callTool(t, s.handleSelect, map[string]any{"ref": size, "value": "Large"}); failed {
+		t.Fatal(text)
+	}
+	if n := counter.trees.Load(); n != 1 {
+		t.Errorf("select AX reads: %d, want one", n)
 	}
 }
 

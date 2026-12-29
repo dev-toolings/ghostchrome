@@ -56,7 +56,16 @@ func (s *Session) Refs() *engine.PageSnapshot { return s.currentSnapshotIfAvaila
 // SetRefs replaces the in-memory ref table. Surfaces call it with nil after
 // tearing the browser down, so ref-based ops fail closed and tell the agent to
 // re-extract instead of clicking into a dead target.
-func (s *Session) SetRefs(snap *engine.PageSnapshot) { s.snapshot = snap }
+func (s *Session) SetRefs(snap *engine.PageSnapshot) {
+	// Keep the small action table. The caller may still need the full tree
+	// for its response or the CLI cache, so leave its snapshot intact.
+	if snap != nil && snap.CachedExtraction != nil {
+		refs := *snap
+		refs.CachedExtraction = nil
+		snap = &refs
+	}
+	s.snapshot = snap
+}
 
 // InvalidateRefs is called before document replacement, including a navigation
 // that might commit in Chrome but fail while the caller waits for load.
@@ -80,7 +89,7 @@ func (s *Session) RememberExtraction(result *engine.ExtractionResult) error {
 	if err != nil {
 		return err
 	}
-	s.snapshot = snap
+	s.SetRefs(snap)
 	return nil
 }
 
