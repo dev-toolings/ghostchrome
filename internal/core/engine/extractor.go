@@ -278,7 +278,7 @@ func extractNodes(page *rod.Page, level ExtractLevel, nodes []*extractAXNode, sc
 	refCounter := 0
 	budget := newEnrichmentBudget()
 	for _, root := range roots {
-		out.Nodes = append(out.Nodes, buildTree(page, nodeMap, root, level, &refCounter, out.Refs, &out.Stats, budget)...)
+		out.Nodes = appendTree(out.Nodes, page, nodeMap, root, level, &refCounter, out.Refs, &out.Stats, budget)
 	}
 	appendIframesAt(page, scope, level, &out.Nodes, out.Refs, &out.Stats, &refCounter, &out.Warnings, 0)
 	return out
@@ -331,7 +331,7 @@ func appendIframesAt(page *rod.Page, scope *proto.DOMNode, level ExtractLevel, n
 		var frameNodes []ExtractedNode
 		for _, n := range result.Nodes {
 			if n.ParentID == "" {
-				frameNodes = append(frameNodes, buildTree(frame, nodeMap, n.NodeID, level, refCounter, refs, stats, budget)...)
+				frameNodes = appendTree(frameNodes, frame, nodeMap, n.NodeID, level, refCounter, refs, stats, budget)
 			}
 		}
 		stampFrame(frameNodes, frame.FrameID)
@@ -478,8 +478,10 @@ func hasScopedAncestor(
 	return false
 }
 
-// buildTree recursively builds ExtractedNode tree from the flat AX node map.
-func buildTree(
+// appendTree writes directly into the nearest included parent's children.
+// Flattened wrappers and leaf nodes need no intermediate slices.
+func appendTree(
+	dst []ExtractedNode,
 	page *rod.Page,
 	nodeMap map[proto.AccessibilityAXNodeID]*extractAXNode,
 	nodeID proto.AccessibilityAXNodeID,
@@ -491,29 +493,17 @@ func buildTree(
 ) []ExtractedNode {
 	axNode, ok := nodeMap[nodeID]
 	if !ok {
-		return nil
-	}
-
-	// Skip ignored nodes but still recurse into children.
-	if axNode.Ignored {
-		var result []ExtractedNode
-		for _, childID := range axNode.ChildIDs {
-			result = append(result, buildTree(page, nodeMap, childID, level, refCounter, refs, stats, budget)...)
-		}
-		return result
+		return dst
 	}
 
 	role := axText(axNode.Role.Value)
 	name := axText(axNode.Name.Value)
 
-	// Apply level filter.
-	if !shouldInclude(role, name, level) {
-		// Still recurse — children might be relevant.
-		var result []ExtractedNode
+	if axNode.Ignored || !shouldInclude(role, name, level) {
 		for _, childID := range axNode.ChildIDs {
-			result = append(result, buildTree(page, nodeMap, childID, level, refCounter, refs, stats, budget)...)
+			dst = appendTree(dst, page, nodeMap, childID, level, refCounter, refs, stats, budget)
 		}
-		return result
+		return dst
 	}
 
 	node := ExtractedNode{
@@ -562,7 +552,7 @@ func buildTree(
 
 	// Recurse children.
 	for _, childID := range axNode.ChildIDs {
-		node.Children = append(node.Children, buildTree(page, nodeMap, childID, level, refCounter, refs, stats, budget)...)
+		node.Children = appendTree(node.Children, page, nodeMap, childID, level, refCounter, refs, stats, budget)
 	}
 
 	stats.FilteredNodes++
@@ -572,7 +562,7 @@ func buildTree(
 		refs[node.Ref] = node
 	}
 
-	return []ExtractedNode{node}
+	return append(dst, node)
 }
 
 // shouldInclude checks if a node should be included based on the extraction level.

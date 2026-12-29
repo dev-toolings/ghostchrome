@@ -30,17 +30,22 @@ const pointerSettle = 2 * time.Second
 // point is good. An element both tests find covered gets pointerSettle to
 // clear, then the cover is reported.
 func pointerPoint(page *rod.Page, el *rod.Element) (*proto.Point, error) {
+	return pointerPointAfter(page, el, nil)
+}
+
+func pointerPointAfter(page *rod.Page, el *rod.Element, before *proto.RuntimeRemoteObject) (*proto.Point, error) {
 	deadline := time.Now().Add(pointerBudget(page))
 	for {
 		// A lazily laid out element can sit outside the viewport, where no
 		// point of it can be hit.
 		var scrollErr error
-		if stableInViewport(page, el) {
+		if stableSince(page, el, before) {
 			// Chrome still checks for clipping by ancestor scroll containers.
 			scrollErr = proto.DOMScrollIntoViewIfNeeded{ObjectID: el.Object.ObjectID}.Call(el)
 		} else {
 			scrollErr = el.ScrollIntoView()
 		}
+		before = nil
 		if scrollErr != nil {
 			return nil, fmt.Errorf("scroll: %w", scrollErr)
 		}
@@ -120,37 +125,59 @@ func pointerHit(page *rod.Page, el *rod.Element) (*proto.Point, bool, error) {
 	return pt, hit.Value.Bool(), nil
 }
 
-// Rod's scroll waits for two future paints, even for an already visible
-// control. Sample the current and next frame together for simple top-level
-// boxes. Moving, offscreen and framed controls keep Rod's full scroll path.
-// Both paths still go through the native hit test before dispatch.
+// Only simple top-level boxes qualify for a single-frame stability check.
+// A speculative move must also land directly on the control. Shadow DOM,
+// clipping, overlays and nested targets keep the normal positioning path.
+const viewportBoxJS = `(moving) => {
+	const frame = document.timeline.currentTime;
+	const rect = this.getBoundingClientRect();
+	if (frame == null || document.visibilityState !== 'visible' || !this.isConnected ||
+		getComputedStyle(this).visibility !== 'visible' || this.getAnimations().length ||
+		this.getClientRects().length !== 1 ||
+		rect.width <= 0 || rect.height <= 0 || rect.left < 0 || rect.top < 0 ||
+		rect.right > innerWidth || rect.bottom > innerHeight) return null;
+	const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+	if (moving && (this.disabled || document.elementFromPoint(x, y) !== this)) return null;
+	return {frame, x, y, width: rect.width, height: rect.height};
+}`
+
+func topLevelBox(page *rod.Page, el *rod.Element) bool {
+	return page != nil && !el.Page().IsIframe() && el.Page().SessionID == page.SessionID
+}
+
 func stableInViewport(page *rod.Page, el *rod.Element) bool {
-	if page == nil || el.Page().IsIframe() || el.Page().SessionID != page.SessionID {
+	return stableSince(page, el, nil)
+}
+
+// Mouse movement can span a paint. Read the second sample immediately when
+// that happened, otherwise wait for the next distinct frame as usual.
+func stableSince(page *rod.Page, el *rod.Element, before *proto.RuntimeRemoteObject) bool {
+	if !topLevelBox(page, el) {
 		return false
 	}
-	stable, err := el.Eval(`() => {
-		const frame = document.timeline.currentTime;
-		const rect = this.getBoundingClientRect();
-		if (frame == null || document.visibilityState !== 'visible' || !this.isConnected ||
-			getComputedStyle(this).visibility !== 'visible' || this.getAnimations().length ||
-			this.getClientRects().length !== 1 ||
-			rect.width <= 0 || rect.height <= 0 || rect.left < 0 || rect.top < 0 ||
-			rect.right > innerWidth || rect.bottom > innerHeight) return false;
+	var first any
+	if before != nil {
+		first = before.Value
+	}
+	stable, err := el.Eval(`first => {
+		const box = `+viewportBoxJS+`;
+		const rect = first || box(false);
+		if (!rect) return false;
+		const sample = () => {
+			const next = box(false);
+			return !!next && next.frame !== rect.frame &&
+				next.x === rect.x && next.y === rect.y &&
+				next.width === rect.width && next.height === rect.height;
+		};
+		if (document.timeline.currentTime !== rect.frame) return sample();
 		return new Promise(resolve => {
-			const sample = () => {
-				const next = this.getBoundingClientRect();
-				resolve(this.isConnected && document.timeline.currentTime !== frame &&
-					getComputedStyle(this).visibility === 'visible' && !this.getAnimations().length &&
-					next.x === rect.x && next.y === rect.y &&
-					next.width === rect.width && next.height === rect.height);
-			};
 			// A callback registered during rendering can still observe this frame.
 			requestAnimationFrame(() => {
-				if (document.timeline.currentTime === frame) requestAnimationFrame(sample);
-				else sample();
+				if (document.timeline.currentTime === rect.frame) requestAnimationFrame(() => resolve(sample()));
+				else resolve(sample());
 			});
 		});
-	}`)
+	}`, first)
 	return err == nil && stable != nil && stable.Value.Bool()
 }
 
@@ -167,13 +194,28 @@ func pointerBudget(page *rod.Page) time.Duration {
 // Element.Click it does not call WaitEnabled, another wait without a deadline:
 // EnsureActionable has already refused a disabled element.
 func pointerClick(page *rod.Page, el *rod.Element, button proto.InputMouseButton, count int) error {
-	pt, err := pointerPoint(page, el)
+	mouse := el.Page().Context(el.GetContext()).Mouse
+	var moved *proto.Point
+	var before *proto.RuntimeRemoteObject
+	if topLevelBox(page, el) {
+		if box, err := el.Eval(viewportBoxJS, true); err == nil && box != nil && !box.Value.Nil() {
+			moved = &proto.Point{X: box.Value.Get("x").Num(), Y: box.Value.Get("y").Num()}
+			if err := mouse.MoveTo(*moved); err != nil {
+				return err
+			}
+			before = box
+		}
+	}
+	// Always scroll and hit-test after an early move. Hover handlers can
+	// change the layout or cover the original point before mouse down.
+	pt, err := pointerPointAfter(page, el, before)
 	if err != nil {
 		return err
 	}
-	mouse := el.Page().Context(el.GetContext()).Mouse
-	if err := mouse.MoveTo(*pt); err != nil {
-		return err
+	if moved == nil || *moved != *pt {
+		if err := mouse.MoveTo(*pt); err != nil {
+			return err
+		}
 	}
 	if err := el.GetContext().Err(); err != nil {
 		return err

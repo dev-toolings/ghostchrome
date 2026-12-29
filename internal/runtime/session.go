@@ -365,7 +365,7 @@ func (s *Session) adoptPage(b *engine.Browser, page *rod.Page) error {
 		return err
 	}
 	s.page = page
-	s.snapshot = b.Snapshot(page)
+	s.SetRefs(b.Snapshot(page))
 	if s.dialogPolicy == nil {
 		s.dialogPolicy = &engine.DialogAutoPolicy{Accept: true}
 	}
@@ -448,7 +448,7 @@ func (s *Session) observeMutation(b *engine.Browser, page *rod.Page, prev *engin
 		}
 		if b != nil {
 			if snap, serr := b.RecordExtraction(page, result, nil, true); serr == nil {
-				s.snapshot = snap
+				s.SetRefs(snap)
 			}
 		}
 		return result, nil
@@ -458,7 +458,7 @@ func (s *Session) observeMutation(b *engine.Browser, page *rod.Page, prev *engin
 			return failure(err)
 		}
 		if snap != nil {
-			s.snapshot = snap
+			s.SetRefs(snap)
 		}
 		return diff, nil
 	}

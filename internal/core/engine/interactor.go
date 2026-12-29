@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
+	"github.com/go-rod/rod/lib/js"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -335,11 +336,22 @@ func TypeElement(page *rod.Page, el *rod.Element, text string) error {
 		_ = el.Blur()
 		return nil
 	}
-	if err := el.Focus(); err != nil {
+	// Rod's Focus and SelectAllText both scroll and wait for two paints.
+	// The native click already checks stability, scrolls and hit-tests.
+	// Keep the focus events on either side of the click and select on the
+	// original control, even if a click handler moved focus elsewhere.
+	if _, err := el.Evaluate(rod.Eval(`() => this.focus()`).ByUser()); err != nil {
 		return fmt.Errorf("focus: %w", err)
 	}
-	_ = pointerClick(page, el, proto.InputMouseButtonLeft, 3)
-	_ = el.SelectAllText()
+	if err := pointerClick(page, el, proto.InputMouseButtonLeft, 3); err != nil {
+		return fmt.Errorf("focus-click: %w", err)
+	}
+	if _, err := el.Evaluate(rod.Eval(`() => {
+		this.focus();
+		if (typeof this.select === 'function') this.select();
+	}`).ByUser()); err != nil {
+		return fmt.Errorf("select text: %w", err)
+	}
 	if err := page.InsertText(text); err != nil {
 		return fmt.Errorf("type text: %w", err)
 	}
@@ -569,13 +581,48 @@ func intPtr(v int) *int {
 // Additional interaction functions
 // ---------------------------------------------------------------------------
 
+// A native select changes by option identity, with no pointer coordinates.
+// For an exact label already present in a visible control there is no need
+// to wait for another paint. Keep the existing wait for late options,
+// partial matches, multi-selects and controls that need repositioning.
+func readySelect(page *rod.Page, el *rod.Element, values []string) bool {
+	if len(values) != 1 || !topLevelBox(page, el) {
+		return false
+	}
+	ready, err := el.Eval(`value => {
+		if (this.localName !== 'select' || this.multiple || this.disabled || !(`+viewportBoxJS+`)(false)) return false;
+		for (const option of this.options) {
+			if (option.innerText.includes(value)) return !option.disabled && option.innerText === value;
+		}
+		return false;
+	}`, values[0])
+	return err == nil && ready != nil && ready.Value.Bool()
+}
+
 // SelectOption selects option(s) in a <select> element by visible text.
 func SelectOption(page *rod.Page, ref string, values []string, snapshot *PageSnapshot) error {
 	return withSemanticRetry(page, ref, snapshot, func(el *rod.Element) error {
-		if err := el.Select(values, true, rod.SelectorTypeText); err != nil {
+		if !readySelect(page, el, values) && !stableInViewport(page, el) {
+			if err := el.Select(values, true, rod.SelectorTypeText); err != nil {
+				return fmt.Errorf("select: %w", err)
+			}
+			return nil
+		}
+		// Reuse Rod's matcher and event dispatch without a second stability
+		// wait. Chrome still scrolls clipped ancestor containers if needed.
+		if err := (proto.DOMScrollIntoViewIfNeeded{ObjectID: el.Object.ObjectID}).Call(el); err != nil {
+			return fmt.Errorf("select scroll: %w", err)
+		}
+		res, err := el.Evaluate(rod.Eval(`(select, values, kind) => {
+			this.focus();
+			return select.call(this, values, true, kind);
+		}`, js.Select, values, rod.SelectorTypeText).ByUser())
+		if err != nil {
 			return fmt.Errorf("select: %w", err)
 		}
-		settleAfterAction(page, 0)
+		if !res.Value.Bool() {
+			return fmt.Errorf("select: %w", &rod.ElementNotFoundError{})
+		}
 		return nil
 	})
 }
@@ -943,8 +990,8 @@ func StartDialogAutoHandler(page *rod.Page, policy *DialogAutoPolicy) {
 	if page == nil || policy == nil {
 		return
 	}
-	// Navigation can reset Page domain state.
-	_ = proto.PageEnable{}.Call(page)
+	// Rod records successful enables per session, including explicit disables.
+	page.EnableDomain(proto.PageEnable{})
 	key := sessionKey(page)
 	dialogAutoPolicies.Store(key, policy)
 	if _, loaded := dialogAutoOnce.LoadOrStore(key, page); loaded {
@@ -1060,7 +1107,10 @@ func StartFileChooserIntercept(page *rod.Page) {
 	if page == nil {
 		return
 	}
-	_ = proto.PageSetInterceptFileChooserDialog{Enabled: true}.Call(page)
+	var intercept proto.PageSetInterceptFileChooserDialog
+	if !page.LoadState(&intercept) || !intercept.Enabled {
+		_ = proto.PageSetInterceptFileChooserDialog{Enabled: true}.Call(page)
+	}
 	key := sessionKey(page)
 	if _, loaded := fileChooserOnce.LoadOrStore(key, page); !loaded {
 		wait := page.EachEvent(func(e *proto.PageFileChooserOpened) {

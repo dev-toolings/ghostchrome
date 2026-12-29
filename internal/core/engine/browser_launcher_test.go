@@ -76,7 +76,11 @@ func TestNewLauncherHeadlessFlag(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			values, has := NewLauncher(tc.opts).GetFlags(flags.Headless)
+			l := NewLauncher(tc.opts)
+			if l.Has("site-per-process") != (tc.name == "headless") {
+				t.Fatal("only headless launches must explicitly request site isolation")
+			}
+			values, has := l.GetFlags(flags.Headless)
 			isNew := has && len(values) == 1 && values[0] == "new"
 			switch {
 			case tc.want == "" && has:

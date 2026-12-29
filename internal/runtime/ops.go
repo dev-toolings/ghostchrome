@@ -10,6 +10,7 @@ import (
 
 	"github.com/dev-toolings/ghostchrome/internal/core/engine"
 	"github.com/dev-toolings/ghostchrome/internal/core/interact"
+	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -126,8 +127,17 @@ func (s *Session) Extract(level engine.ExtractLevel, selector string, bound bool
 	if err != nil {
 		return nil, err
 	}
-	s.snapshot = snap
+	s.SetRefs(snap)
 	return result, nil
+}
+
+// Arm before dispatch so a quiet form edit needs only one AX read after
+// the observation window. Full and no-snapshot actions need no listener.
+func watchDiff(page *rod.Page, mode engine.SnapshotMode) (*rod.Page, func()) {
+	if mode == engine.SnapshotModeDiff {
+		return engine.WatchAction(page)
+	}
+	return page, func() {}
 }
 
 func (s *Session) opRef(raw json.RawMessage, op string) (any, error) {
@@ -154,11 +164,8 @@ func (s *Session) opRef(raw json.RawMessage, op string) (any, error) {
 		return nil, err
 	}
 	mode := snapshotModeFromArgs(raw)
-	if mode == engine.SnapshotModeDiff {
-		var stop func()
-		page, stop = engine.WatchAction(page)
-		defer stop()
-	}
+	page, stop := watchDiff(page, mode)
+	defer stop()
 	prev := s.currentSnapshot(b, page)
 	var popupMark uint64
 	if op == "click" {
@@ -269,6 +276,9 @@ func (s *Session) opType(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	mode := snapshotModeFromArgs(raw)
+	page, stop := watchDiff(page, mode)
+	defer stop()
 	prev := s.currentSnapshot(b, page)
 	if err := s.withRefRetry(b, page, func(snap *engine.PageSnapshot) error {
 		if ps := s.rt.PageSession(page); ps != nil {
@@ -290,7 +300,7 @@ func (s *Session) opType(raw json.RawMessage) (any, error) {
 	}); err != nil {
 		return nil, err
 	}
-	return s.mutationResult(b, page, prev, snapshotModeFromArgs(raw))
+	return s.mutationResult(b, page, prev, mode)
 }
 
 func (s *Session) opPress(raw json.RawMessage) (any, error) {
@@ -333,6 +343,9 @@ func (s *Session) opSelect(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	mode := snapshotModeFromArgs(raw)
+	page, stop := watchDiff(page, mode)
+	defer stop()
 	prev := s.currentSnapshot(b, page)
 	err = s.withRefRetry(b, page, func(snap *engine.PageSnapshot) error {
 		if ps := s.rt.PageSession(page); ps != nil {
@@ -343,7 +356,7 @@ func (s *Session) opSelect(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.mutationResult(b, page, prev, snapshotModeFromArgs(raw))
+	return s.mutationResult(b, page, prev, mode)
 }
 
 func (s *Session) opFill(raw json.RawMessage) (any, error) {
@@ -366,7 +379,7 @@ func (s *Session) opFill(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if snap != nil {
-		s.snapshot = snap
+		s.SetRefs(snap)
 	}
 	return map[string]int{"filled": filled}, nil
 }

@@ -152,11 +152,17 @@ func TestMutationAdvancesRefsWithEmbeddedChrome(t *testing.T) {
 	if afterExtract == nil {
 		t.Fatal("extract left no ref table")
 	}
+	if afterExtract.CachedExtraction != nil {
+		t.Fatal("extract retained its entire result")
+	}
 	if _, err := s.Dispatch("click", json.RawMessage(`{"ref":"@2"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if s.Refs() == afterExtract {
 		t.Fatal("the ref table still points at the extract; later diffs would keep comparing against it")
+	}
+	if s.Refs() == nil || s.Refs().CachedExtraction != nil {
+		t.Fatal("diff should keep only the new ref table and metadata")
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +56,9 @@ func TestSnapshotNetworkRetention(t *testing.T) {
 			if s.refs() == nil || len(s.refs().Refs) != 1 {
 				t.Fatal("the current snapshot must remain usable")
 			}
+			if s.refs().CachedExtraction != nil {
+				t.Fatal("MCP retained a full extraction alongside its action refs")
+			}
 			for _, e := range s.rt.EventHub().Drain(0) {
 				if e.Body != "" || e.BodyError != "" || e.PostData != "" || e.ReqHeaders != nil || e.ResHeaders != nil {
 					t.Fatal("MCP retained a network payload")
@@ -89,6 +94,11 @@ func TestAttachedServerReleasesOnlyItsTabs(t *testing.T) {
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("LocalAppData", t.TempDir())
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	l := engine.NewLauncher(engine.LauncherOpts{Headless: true})
 	ws, err := l.Launch()
 	if err != nil {
@@ -109,6 +119,15 @@ func TestAttachedServerReleasesOnlyItsTabs(t *testing.T) {
 				t.Fatal("snapshot failed")
 			}
 			held, own := s.browser, s.page
+			if mode == "snapshot" {
+				if snap := held.Snapshot(own); snap == nil || len(snap.Refs) != 1 || snap.CachedExtraction != nil {
+					t.Fatal("attached server should keep only the tab's refs and metadata")
+				}
+				files, err := os.ReadDir(filepath.Join(cache, "ghostchrome", "sessions"))
+				if (err != nil && !os.IsNotExist(err)) || len(files) != 0 {
+					t.Fatalf("private MCP tab used the CLI session cache: %d files, error %v", len(files), err)
+				}
+			}
 			rb := held.RodBrowser()
 			if mode == "last" {
 				index := tabIndex(t, listedTabs(t, s), "sample")

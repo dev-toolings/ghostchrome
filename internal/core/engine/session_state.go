@@ -16,6 +16,7 @@ import (
 )
 
 type sessionState struct {
+	inMemory bool // private tabs have no shared cache or file lock
 	// baseline records what this client read, so a stale writer only changes
 	// its own fields when another process has updated the same session.
 	baseline        map[string]json.RawMessage
@@ -199,7 +200,7 @@ func loadSessionState(path string) (*sessionState, error) {
 }
 
 func saveSessionState(path string, state *sessionState) error {
-	if state == nil {
+	if state == nil || state.inMemory {
 		return nil
 	}
 	return lockContinuousLog(path, func() error {

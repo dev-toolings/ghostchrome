@@ -153,7 +153,7 @@ func (o *Observer) Start(ctx context.Context) error {
 	// API warnings, network failures (ERR_*), cookie SameSite warnings, etc.
 	// These show up in DevTools Console but come from the Log domain. Failure
 	// to enable is non-fatal: keep the runtime listeners working.
-	_ = (proto.LogEnable{}).Call(o.page)
+	o.page.EnableDomain(proto.LogEnable{})
 
 	// Derive a scoped context so we can cancel all goroutines on Stop.
 	if o.opts.Duration > 0 {
