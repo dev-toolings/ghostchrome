@@ -34,6 +34,7 @@ import (
 type Options struct {
 	Connect        string // ws:// URL or "auto" to discover, empty = auto-launch
 	Headless       bool
+	HeadlessShell  string // optional local executable for isolated interactive pages
 	Invisible      bool
 	UserProfile    string
 	Stealth        bool
@@ -548,11 +549,18 @@ func (s *Server) replayEmulationLocked(page *rod.Page) {
 // per-browser state. Caller MUST hold s.mu.
 func (s *Server) launchPageLocked() (*engine.Browser, *rod.Page, error) {
 	bopts := engine.BrowserOpts{
-		ConnectURL: s.opts.Connect,
-		Headless:   s.opts.Headless,
-		Invisible:  s.opts.Invisible,
-		TimeoutSec: s.opts.TimeoutSec,
-		Proxy:      s.opts.Proxy,
+		ConnectURL:      s.opts.Connect,
+		ExecutablePath:  s.opts.HeadlessShell,
+		PrivateTabState: true,
+		Headless:        s.opts.Headless,
+		Invisible:       s.opts.Invisible,
+		TimeoutSec:      s.opts.TimeoutSec,
+		Proxy:           s.opts.Proxy,
+	}
+	if s.opts.Headless && !s.opts.Invisible && s.opts.Connect == "" && s.opts.UserProfile == "" {
+		// Prefer a smaller V8 heap during repeated navigations. Keep Chrome's
+		// process isolation, graphics, layout and script execution intact.
+		bopts.LaunchArgs = []string{"--js-flags=--optimize-for-size"}
 	}
 	if s.opts.Connect == "auto" {
 		ws, err := engine.DiscoverCDP(nil, 800*time.Millisecond)

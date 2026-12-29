@@ -5,6 +5,7 @@
 //
 //	GHOSTCHROME_CONNECT     — ws:// URL or "auto"
 //	GHOSTCHROME_HEADLESS    — "true" to hide Chrome (default: visible when a display exists)
+//	GHOSTCHROME_HEADLESS_SHELL  Absolute path to a local Chrome Headless Shell for isolated interactive pages
 //	GHOSTCHROME_STEALTH     — "true" to enable stealth
 //	GHOSTCHROME_PROXY       — upstream proxy URL
 //	GHOSTCHROME_PROFILE     — persistent profile name (default "mcp"); servers on one profile share its Chrome
@@ -21,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -89,19 +92,34 @@ func optionsFromEnv() (mcpsurface.Options, error) {
 	if err != nil {
 		return mcpsurface.Options{}, err
 	}
-	profile, err := profileFromEnv()
+	shell := strings.TrimSpace(os.Getenv("GHOSTCHROME_HEADLESS_SHELL"))
+	profile, err := profileFromEnv(shell != "")
 	if err != nil {
 		return mcpsurface.Options{}, err
 	}
+	connect := os.Getenv("GHOSTCHROME_CONNECT")
+	headless := envBool("GHOSTCHROME_HEADLESS", shell != "" || !displayAvailable())
+	if shell != "" {
+		if connect != "" || !headless {
+			return mcpsurface.Options{}, errors.New("GHOSTCHROME_HEADLESS_SHELL requires a local headless launch, unset GHOSTCHROME_CONNECT and GHOSTCHROME_HEADLESS=false")
+		}
+		if !filepath.IsAbs(shell) {
+			return mcpsurface.Options{}, errors.New("GHOSTCHROME_HEADLESS_SHELL requires an absolute executable path")
+		}
+		if shell, err = exec.LookPath(shell); err != nil {
+			return mcpsurface.Options{}, fmt.Errorf("GHOSTCHROME_HEADLESS_SHELL: %w", err)
+		}
+	}
 	return mcpsurface.Options{
-		Connect:     os.Getenv("GHOSTCHROME_CONNECT"),
-		Headless:    envBool("GHOSTCHROME_HEADLESS", !displayAvailable()),
-		Stealth:     envBool("GHOSTCHROME_STEALTH", false) || hasArg("--stealth"),
-		Proxy:       os.Getenv("GHOSTCHROME_PROXY"),
-		UserProfile: profile,
-		TimeoutSec:  envInt("GHOSTCHROME_TIMEOUT", 30),
-		IdleTimeout: mcpIdleTimeout(),
-		Policy:      p,
+		Connect:       connect,
+		Headless:      headless,
+		HeadlessShell: shell,
+		Stealth:       envBool("GHOSTCHROME_STEALTH", false) || hasArg("--stealth"),
+		Proxy:         os.Getenv("GHOSTCHROME_PROXY"),
+		UserProfile:   profile,
+		TimeoutSec:    envInt("GHOSTCHROME_TIMEOUT", 30),
+		IdleTimeout:   mcpIdleTimeout(),
+		Policy:        p,
 	}, nil
 }
 
@@ -113,12 +131,16 @@ const defaultMCPProfile = "mcp"
 // profileFromEnv resolves the Chrome profile name; "" means a throwaway
 // profile. GHOSTCHROME_PROFILE=agent|human selects the engine's output
 // profile (engine.DetectAgent), not a directory, so it keeps the default.
-func profileFromEnv() (string, error) {
+func profileFromEnv(shell bool) (string, error) {
 	name := strings.TrimSpace(os.Getenv("GHOSTCHROME_PROFILE"))
 	if isOutputProfile(name) {
 		name = ""
 	}
-	if envBool("GHOSTCHROME_ISOLATED", false) {
+	isolated := envBool("GHOSTCHROME_ISOLATED", shell)
+	if shell && (!isolated || name != "") {
+		return "", errors.New("GHOSTCHROME_HEADLESS_SHELL requires a throwaway profile, unset GHOSTCHROME_PROFILE and GHOSTCHROME_ISOLATED=false")
+	}
+	if isolated {
 		if name != "" {
 			return "", fmt.Errorf("GHOSTCHROME_ISOLATED=true conflicts with GHOSTCHROME_PROFILE=%q: unset one of them", name)
 		}

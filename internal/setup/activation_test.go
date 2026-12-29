@@ -19,6 +19,7 @@ func testConnection(binary string) activation.Connection {
 
 func TestActivationServiceFiles(t *testing.T) {
 	c := testConnection("/tmp/user & x%/ghostchrome-mcp")
+	t.Setenv("GHOSTCHROME_HEADLESS_SHELL", "/opt/chrome-headless-shell")
 	t.Setenv("GHOSTCHROME_VAULT_KEY", "forbidden-test-value")
 	t.Setenv("GHOSTCHROME_CONNECT", "forbidden-test-value")
 	for _, platform := range []string{"darwin", "linux"} {
@@ -30,6 +31,9 @@ func TestActivationServiceFiles(t *testing.T) {
 			if strings.Contains(f.body, "forbidden-test-value") || strings.Contains(f.body, "Bearer ") {
 				t.Fatal("secret in unit")
 			}
+		}
+		if !strings.Contains(files[0].body, "GHOSTCHROME_HEADLESS_SHELL") || !strings.Contains(files[0].body, "/opt/chrome-headless-shell") {
+			t.Fatal("headless shell path lost at activation")
 		}
 		if platform == "darwin" {
 			var doc struct {
