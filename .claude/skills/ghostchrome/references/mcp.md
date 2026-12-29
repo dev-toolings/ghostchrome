@@ -5,6 +5,10 @@ registered Ghostchrome MCP connection. Do not invoke the CLI or spawn a second
 MCP process from a shell. The host can use stdio or the authenticated local
 on-demand endpoint. Both expose the same tools.
 
+An on-demand upgrade preserves the endpoint but replaces the browser.
+Reopen the page and take a fresh snapshot after a worker restart. Check
+the outcome of an interrupted write before attempting it again.
+
 ## Tool flow
 
 Start with `snapshot` when entering or revisiting a page. It returns page

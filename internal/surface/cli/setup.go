@@ -44,9 +44,12 @@ var setupCmd = &cobra.Command{
 		if err != nil {
 			return setupCommandError("install", err)
 		}
-		clients, err := setup.ParseClients(setupClientsFlag)
-		if err != nil {
-			return setupCommandError("install", err)
+		var clients []string
+		if cmd.Flags().Changed("clients") {
+			clients, err = setup.ParseClients(setupClientsFlag)
+			if err != nil {
+				return setupCommandError("install", err)
+			}
 		}
 		manifest, err := setup.Install(mode, clients, false)
 		if err != nil {

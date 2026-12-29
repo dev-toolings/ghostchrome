@@ -126,6 +126,11 @@ to check that the executable path stays fixed across disposable homes.
 Follow the [native socket checks](../docs/mcp.md#native-socket-checks) on
 macOS and Linux. Verify zero retained descendants
 after idle, active request protection and automatic reconnects.
+For upgrades, run
+`go test -race -count=1 -run 'TestManagedActivationRoundtrip|TestReloadMCPWorkerVerifiesReplacement|TestDemandReloadDrainsActiveCalls' ./internal/setup ./internal/surface/mcp`.
+In a disposable home, update during a pending call and verify one receipt,
+an unchanged endpoint and client configuration, and a new process running
+the requested version. Repeat on a dormant socket and check that it stays idle.
 
 Check MCP retention and cleanup with
 `go test -short -race -count=1 -run '^Test(ClosedSessionReleasesRodState|DialogRegistryAcrossRequestClones)$' ./internal/core/engine`.

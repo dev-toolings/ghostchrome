@@ -5,6 +5,14 @@ All notable changes to ghostchrome are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-29
+
+### Fixed
+- Upgrade a managed on-demand MCP server in place with `setup --mode mcp`
+  or the release installer. A running worker finishes its calls and reloads
+  the new binary. An idle socket stays dormant. Client settings, the endpoint
+  and credentials stay in place. Take a new snapshot after a worker restarts.
+
 ## [0.13.0] - 2026-12-29
 
 ### Added

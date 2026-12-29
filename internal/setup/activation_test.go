@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dev-toolings/ghostchrome/internal/core/activation"
 )
@@ -55,7 +59,7 @@ func TestManagedActivationRoundtrip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix managed transport")
 	}
-	home, _ := setupTestEnvironment(t)
+	home, source := setupTestEnvironment(t)
 	paths := PathsForHome(home)
 	c := testConnection(paths.MCP)
 	if _, err := Install(setupModeMCP, c.Clients, false); err != nil {
@@ -105,6 +109,26 @@ func TestManagedActivationRoundtrip(t *testing.T) {
 	if _, err = Install(setupModeCLI, c.Clients, true); err == nil {
 		t.Fatal("switch orphaned active socket")
 	}
+	if err := os.WriteFile(source, []byte("updated server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Install(setupModeMCP, []string{"codex"}, false); err == nil {
+		t.Fatal("client changes must require deactivation")
+	}
+	if got, err := os.ReadFile(paths.MCP); err != nil || string(got) == "updated server" {
+		t.Fatal("refused update replaced the binary")
+	}
+	if _, err = Install(setupModeMCP, nil, false); err != nil {
+		t.Fatalf("reinstall on an idle socket: %v", err)
+	}
+	if got, err := os.ReadFile(paths.MCP); err != nil || string(got) != "updated server" {
+		t.Fatal("idle socket did not receive the new binary")
+	}
+	for _, change := range changes {
+		if got, err := os.ReadFile(change.path); err != nil || !bytes.Equal(got, change.after) {
+			t.Fatal("update changed a managed HTTP registration")
+		}
+	}
 	changes, err = registrations(paths, &c, false)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +141,60 @@ func TestManagedActivationRoundtrip(t *testing.T) {
 		if bytes.Contains(data, []byte("http://")) || !bytes.Contains(data, []byte(paths.MCP)) {
 			t.Fatal("transport not restored")
 		}
+	}
+}
+
+func TestReloadMCPWorkerVerifiesReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix managed transport")
+	}
+	home, err := os.MkdirTemp("/tmp", "gc-reload-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	if err := os.MkdirAll(activation.Dir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	control, cleanup, err := activation.Control(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	socket, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	info := testConnection(PathsForHome(home).MCP)
+	info.URL = "http://" + socket.Addr().String() + "/mcp"
+	var drained, awake atomic.Bool
+	go func() {
+		if conn, err := socket.Accept(); err == nil {
+			awake.Store(true)
+			conn.Close()
+		}
+	}()
+	srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := activation.Status{PID: 1, Version: "old", Reason: "warm"}
+		if r.Method == "POST" && r.URL.Path == "/reload" {
+			drained.Store(true)
+			state.Reason = "stopping"
+		} else if drained.Load() {
+			state = activation.Status{Reason: "dormant"}
+			if awake.Load() {
+				state = activation.Status{PID: 2, Version: "new", Reason: "discovery"}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(state)
+	})}
+	go func() { _ = srv.Serve(control) }()
+	defer srv.Close()
+	if err := reloadMCPWorker(home, info, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if !drained.Load() || !awake.Load() {
+		t.Fatal("setup returned before the new worker answered")
 	}
 }
 

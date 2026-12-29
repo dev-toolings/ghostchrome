@@ -152,6 +152,31 @@ func TestDemandToolLeaseAndIsolation(t *testing.T) {
 	}
 }
 
+func TestDemandReloadDrainsActiveCalls(t *testing.T) {
+	h := testHub(t)
+	id := initClient(t, h)
+	c, status := h.begin(id, false)
+	if status != 0 {
+		t.Fatal("could not start request")
+	}
+	defer h.end(id, c, false)
+	for range 2 {
+		w := httptest.NewRecorder()
+		h.control(w, httptest.NewRequest(http.MethodPost, "http://localhost/reload", nil))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"reason":"stopping"`) {
+			t.Fatalf("reload returned %d", w.Code)
+		}
+	}
+	select {
+	case <-h.done:
+	default:
+		t.Fatal("worker did not drain")
+	}
+	if c.life.Err() != nil || h.active != 1 || post(h, id, listBody).Code != http.StatusServiceUnavailable {
+		t.Fatal("reload cancelled an active call or admitted new work")
+	}
+}
+
 func TestDemandCancelAndDeleteDuringCall(t *testing.T) {
 	ready := make(chan struct{}, 2)
 	old := ExtraToolRegistrars

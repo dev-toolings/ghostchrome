@@ -14,6 +14,7 @@ set -euo pipefail
 REPO="dev-toolings/ghostchrome"
 MODE=""
 CLIENTS="claude,codex,grok"
+CLIENTS_EXPLICIT=0
 VERSION="${GHOSTCHROME_VERSION:-}"
 INSTALL_ROOT="${GHOSTCHROME_INSTALL_ROOT:-$HOME/.ghostchrome}"
 INSTALL_DIR="${GHOSTCHROME_INSTALL_DIR:-}"
@@ -32,7 +33,7 @@ Usage:
 
 Options:
   --mode MODE          Required: cli or mcp
-  --clients LIST       Global clients to configure (default: claude,codex,grok)
+  --clients LIST       Global clients (default: claude,codex,grok, or the installed set on an on-demand upgrade)
   --version TAG        Release tag (default: latest)
   --install-root DIR   State and user-binary root (default: ~/.ghostchrome)
   --system             Install the selected binary in /usr/local/bin
@@ -50,6 +51,7 @@ while [ "$#" -gt 0 ]; do
       MODE="$2"; shift 2 ;;
     --clients)
       [ "$#" -ge 2 ] || die "--clients requires a comma-separated list"
+      CLIENTS_EXPLICIT=1
       CLIENTS="$2"; shift 2 ;;
     --version)
       [ "$#" -ge 2 ] || die "--version requires a release tag"
@@ -409,6 +411,22 @@ info "installing Ghostchrome ${VERSION} in ${MODE} mode (${OS}/${ARCH})"
 curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 curl -fsSL "${BASE_URL}/checksums.txt" -o "$SUMS"
 verify_checksum "${TMP_DIR}/${ASSET}" "$ASSET"
+
+# Use the matching CLI's setup lock, embedded skill and worker handoff. The
+# CLI is only an installer here and never becomes a second installed mode.
+if [ "$MODE" = mcp ] && [ -d "$HOME/.ghostchrome/on-demand" ]; then
+  [ "$TARGET" = "$HOME/.ghostchrome/bin/ghostchrome-mcp" ] && [ "$INSTALL_ROOT" = "$HOME/.ghostchrome" ] \
+    || die "deactivate on-demand MCP before changing its installation path"
+  cli_asset="ghostchrome-${OS}-${ARCH}"
+  curl -fsSL "${BASE_URL}/${cli_asset}" -o "${TMP_DIR}/${cli_asset}"
+  verify_checksum "${TMP_DIR}/${cli_asset}" "$cli_asset"
+  chmod 0755 "${TMP_DIR}/${cli_asset}" "${TMP_DIR}/${ASSET}"
+  set -- setup --mode mcp
+  if [ "$CLIENTS_EXPLICIT" -eq 1 ]; then set -- "$@" --clients "$CLIENTS"; fi
+  GHOSTCHROME_SETUP_SOURCE="${TMP_DIR}/${ASSET}" "${TMP_DIR}/${cli_asset}" "$@"
+  "$TARGET" --version
+  exit 0
+fi
 
 # The standalone MCP binary does not carry CLI-only skill management commands;
 # both installation modes consume this shared release asset.
