@@ -93,7 +93,27 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 	levelStr := mcpgo.ParseString(req, "level", "content")
 	selector := mcpgo.ParseString(req, "selector", "")
 	compact := mcpgo.ParseBoolean(req, "compact", false)
+	format := mcpgo.ParseString(req, "format", "json")
+	if format != "json" && format != "text" {
+		return mcpgo.NewToolResultError("snapshot format must be json or text"), nil
+	}
 	bound := mcpgo.ParseBoolean(req, "bound_refs", false)
+	switch mcpgo.ParseString(req, "source", "browser") {
+	case "html":
+		if selector != "" || bound || compact || levelStr != "content" || wait != "domcontentloaded" {
+			return mcpgo.NewToolResultError("HTML reads only accept url and format"), nil
+		}
+		return s.readHTML(ctx, url, format)
+	case "browser":
+	default:
+		return mcpgo.NewToolResultError("snapshot source must be browser or html"), nil
+	}
+	render := func(pv *engine.PreviewResult) (*mcpgo.CallToolResult, error) {
+		if format == "text" && pv != nil && pv.PageInfo != nil {
+			return mcpgo.NewToolResultText(snapshotText(pv)), nil
+		}
+		return previewResult(pv, compact)
+	}
 
 	level := engine.ExtractLevel(levelStr)
 	if err := engine.ValidateExtractLevel(level); err != nil {
@@ -131,7 +151,7 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 					return errResult(fmt.Errorf("snapshot references: %w", err))
 				}
 			}
-			return previewResult(pv, compact)
+			return render(pv)
 		}
 
 		// Without URL: the "extract" op does the extraction and the ref-table
@@ -153,7 +173,7 @@ func (s *Server) handleSnapshot(ctx context.Context, req mcpgo.CallToolRequest) 
 		}
 
 		pv := s.observer.ObservedPreview(&engine.PageInfo{URL: info.URL, Title: info.Title, Status: 200}, extracted)
-		return previewResult(pv, compact)
+		return render(pv)
 	})
 }
 

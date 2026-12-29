@@ -616,7 +616,7 @@
   },
   {
     "name": "snapshot",
-    "summary": "All-in-one page report: navigate (optional) + errors + DOM extract. MCP surface only.",
+    "summary": "Browser snapshot with refs, or an independent HTML text read. MCP only.",
     "args": [
       {
         "name": "url",
@@ -647,6 +647,18 @@
         "type": "boolean",
         "required": false,
         "description": "Keep refs inline in dom.nodes, omit dom.refs and list only failed requests. Summary counts still cover all requests."
+      },
+      {
+        "name": "format",
+        "type": "string",
+        "required": false,
+        "description": "json (default) or text (indented tree with inline refs and failed requests)."
+      },
+      {
+        "name": "source",
+        "type": "string",
+        "required": false,
+        "description": "browser (default) or html (stateless HTTP GET, no scripts, cookies or refs)."
       },
       {
         "name": "bound_refs",
