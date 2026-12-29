@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dev-toolings/ghostchrome/internal/core/activation"
 	"github.com/dev-toolings/ghostchrome/internal/core/engine"
 )
 
@@ -997,14 +998,29 @@ func Install(mode Mode, clients []string, force bool) (*Manifest, error) {
 	}
 	paths := PathsForHome(home)
 	var manifest *Manifest
+	var socket *activation.Connection
 	err = withSetupLock(paths, func() error {
-		if err := requireDeactivated(paths); err != nil {
+		var err error
+		if mode == setupModeMCP && !force {
+			socket, clients, err = prepareMCPUpgrade(paths, clients)
+		} else {
+			err = requireDeactivated(paths)
+		}
+		if err != nil {
 			return err
 		}
-		var err error
+		if clients == nil {
+			clients = strings.Split(DefaultClients, ",")
+		}
 		manifest, err = installSetupMode(mode, clients, force)
 		return err
 	})
+	// The socket manager cannot start a replacement while setup.lock exists.
+	if err == nil && socket != nil {
+		if err = reloadMCPWorker(home, *socket, manifest.Version); err != nil {
+			return nil, fmt.Errorf("installed %s but could not verify the MCP reload: %w", manifest.Version, err)
+		}
+	}
 	return manifest, err
 }
 
