@@ -168,6 +168,10 @@ the release checksum and installs the shared skill for each selected client.
 It refuses to overwrite the opposite runtime; switch explicitly with
 `ghostchrome setup switch --to cli|mcp --yes`.
 
+Reinstalling with `ghostchrome setup --mode mcp` at the same binary path
+preserves managed client settings and tool approvals. For a socket-activated
+server, follow the [on-demand reinstall steps](docs/mcp.md#diagnostics-and-removal).
+
 Verify the selected runtime:
 
 ```bash

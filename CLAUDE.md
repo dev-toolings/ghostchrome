@@ -273,7 +273,9 @@ hatch only (via `GHOSTCHROME_NO_DAEMON=1`).
 
 `ghostchrome setup --mode cli|mcp` (internal/setup) installs exactly one local transport. CLI mode
 installs `ghostchrome`; MCP mode installs the standalone `ghostchrome-mcp` and
-registers it for the selected global clients. `setup switch --to ... --yes` is the
+registers it for the selected global clients. Same-path MCP reinstalls preserve
+managed registrations, including tool approvals, and recreate missing entries.
+`setup switch --to ... --yes` is the
 only supported mode transition. The canonical English skill lives under
 `.claude/skills/ghostchrome/` and is copied unchanged to Claude, Codex, and Grok;
 it reads `~/.ghostchrome/install.json` and must use exactly one transport per flow.

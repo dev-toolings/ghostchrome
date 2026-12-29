@@ -52,6 +52,8 @@ Check hover movement, session setup and file chooser events with
 `go test -count=1 -v ./internal/core/engine -run 'TestPointer|TestPreviewSessionBudget|TestFileChooserSurvivesNavigation'`.
 Check shell selection and service configuration with
 `go test -short -count=1 ./cmd/ghostchrome-mcp ./internal/setup -run 'TestHeadlessShellOptions|TestOptionsFromEnvHeadlessDefault|TestActivationServiceFiles'`.
+Check MCP reinstalls, permission retention and registration conflicts with
+`go test -count=1 ./internal/setup -run 'TestSetupMCPReinstall|TestManagedActivationRoundtrip|TestSetupSwitchPreserves'`.
 For changes to AX decoding, run
 `go test -count=1 -v ./internal/core/engine -run 'TestAXProjectionBudget|TestAXFlatteningBudget|TestBrowserWorkBudget|TestFrameExtractionAndInput'`.
 The projection test compares the fields used for extraction against the

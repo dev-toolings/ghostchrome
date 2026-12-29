@@ -837,8 +837,16 @@ func installSetupMode(mode Mode, clients []string, force bool) (*Manifest, error
 		if err != nil {
 			return nil, err
 		}
-		clientStates[client] = state
 		configOwned := configManaged && manifest != nil && manifest.Mode == setupModeMCP && state.Present && filepath.Clean(state.Command) == filepath.Clean(manifest.Binary)
+		// Reinstalling at the same path only replaces the binary and skill.
+		// Recreating the registration would discard client settings and tool approvals.
+		if !force && mode == setupModeMCP && configOwned && state.Command == destination {
+			if err := setupCheckUnmanagedFile(configPath); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		clientStates[client] = state
 		legacyUsable := state.Legacy
 		if configManaged && manifest != nil && manifest.Mode == setupModeMCP && state.Present && filepath.Clean(state.Command) != filepath.Clean(manifest.Binary) {
 			// A managed config whose entry was changed is user-owned now, even
@@ -867,7 +875,10 @@ func installSetupMode(mode Mode, clients []string, force bool) (*Manifest, error
 		return nil, err
 	}
 	for _, client := range clients {
-		state := clientStates[client]
+		state, update := clientStates[client]
+		if !update {
+			continue
+		}
 		configPath := configPathForClient(paths, client)
 		configManaged := managed[filepath.Clean(configPath)]
 		if mode == setupModeMCP || (state.Present && (configManaged || state.Legacy)) {

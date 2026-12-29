@@ -25,6 +25,8 @@ All notable changes to ghostchrome are documented here. The format is based on
   browser session settings across navigations.
 
 ### Fixed
+- Preserve managed client options and per-tool approvals when reinstalling
+  the MCP server at the same path with `ghostchrome setup --mode mcp`.
 - Request site isolation on headless launches so that Chrome Headless Shell
   uses separate renderers for cross-site frames.
 - Recheck the target after moving the mouse over a visible control so a

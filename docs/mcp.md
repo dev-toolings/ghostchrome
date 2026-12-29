@@ -90,11 +90,17 @@ a separate Unix socket, never start Chrome and never signal a PID. The CLI
 binary exposes the same diagnostics as `ghostchrome ps` and `ghostchrome gc`.
 They cover the local on-demand worker only.
 
-When `ps` reports `dormant`, run `ghostchrome-mcp deactivate` before switching
-installation modes, changing activation settings or uninstalling. This restores
+When `ps` reports `dormant`, run `ghostchrome-mcp deactivate` before reinstalling,
+switching modes, changing activation settings or uninstalling. This restores
 the managed stdio fields and removes the dedicated user socket. It refuses to
 unload a running worker. A `not-configured` result means there is no activation
 directory.
+
+To reinstall, run the new CLI's `setup --mode mcp` with the same clients and
+the matching server binary beside it. Setup preserves managed registrations
+that already point to the destination and recreates missing entries. Activate
+again with the original settings and clients. Reconnect running clients so
+they pick up the new loopback endpoint.
 
 ### Native socket checks
 
