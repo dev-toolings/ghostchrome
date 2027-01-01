@@ -39,7 +39,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           # v2, and the prebuilt binary again. The old v1.64.8 pin existed
           # because .golangci.yml was v1-format; it also had to be built from
